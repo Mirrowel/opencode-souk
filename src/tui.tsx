@@ -373,7 +373,7 @@ function mainMenuHelp(action: "browse" | "installed" | "refresh" | "forge" | "di
     `Current inventory: ${marketplace} marketplace item(s). Installed plugins live in the separate Installed plugins view.`,
     "",
     "Controls",
-    "Enter toggles selection. Space opens the install menu for selected items, or for the highlighted item when nothing is selected.",
+    "Enter toggles selection. Space opens the install menu for items explicitly selected with Enter.",
     "/ opens marketplace search. i opens the highlighted item's appraisal without leaving the browser. s opens Kāf settings and returns to the browser. r refreshes sources and returns to the browser. Shift+Up/Down or Ctrl+Up/Down jumps kind groups. Shift+Left/Right jumps tag groups. Esc returns to this main menu.",
     "",
     "Safety",
@@ -557,8 +557,7 @@ function SoukDialog(props: { api: TuiPluginApi; initialState: BrowserState; onDo
     }
     return value
   })
-  const toggle = () => {
-    const item = current()
+  const toggle = (item = current()) => {
     if (!item) return
     setSelected((prev) => {
       const next = new Set(prev)
@@ -659,8 +658,7 @@ function SoukDialog(props: { api: TuiPluginApi; initialState: BrowserState; onDo
                   paddingLeft={1}
                   paddingRight={1}
                   backgroundColor={active() ? theme().primary : theme().backgroundPanel}
-                  onMouseOver={() => setCursor(index())}
-                  onMouseUp={toggle}
+                  onMouseUp={() => { setCursor(index()); toggle(item) }}
                 >
                   <text width={3} fg={active() ? theme().background : picked() ? theme().success : theme().textMuted}>{picked() ? "[x]" : "[ ]"}</text>
                   <text width={7} fg={fg()} wrapMode="none" overflow="hidden">{singleLine(item.kind)}</text>
@@ -757,8 +755,7 @@ function InstalledPluginsDialog(props: { api: TuiPluginApi; initialState: Instal
     if (!item) return
     props.onDone({ action: "inspect", state: snapshot(), item })
   }
-  const toggle = () => {
-    const item = current()
+  const toggle = (item = current()) => {
     if (!item) return
     props.onDone({ action: "toggle", state: snapshot(), item })
   }
@@ -821,8 +818,7 @@ function InstalledPluginsDialog(props: { api: TuiPluginApi; initialState: Instal
                   paddingLeft={1}
                   paddingRight={1}
                   backgroundColor={active() ? theme().primary : theme().backgroundPanel}
-                  onMouseOver={() => setCursor(index())}
-                  onMouseUp={toggle}
+                  onMouseUp={() => { setCursor(index()); toggle(item) }}
                 >
                   <text width={9} fg={fg()} wrapMode="none" overflow="hidden">{enabled() ? "active" : "inactive"}</text>
                   <text width={9} fg={fg()} wrapMode="none" overflow="hidden">{singleLine(item.sourceType)}</text>
@@ -842,51 +838,58 @@ function InstalledPluginsDialog(props: { api: TuiPluginApi; initialState: Instal
 }
 
 async function installMenu(api: TuiPluginApi, config: SidecarConfig, items: SoukItem[]) {
-  const scope = await askScope(api)
+  let scope = await askScope(api)
   if (!scope) return
-  const options: WizardSelectOption<string>[] = [
-    { title: "Safe install", value: "safe", description: "Use deterministic native installer where Souk can verify one", help: installActionHelp("safe", config, items, scope) },
-    { title: "Forge with Kāf", value: "forge", description: config.forge.enabled ? "Open an LLM-assisted Kāf session for all selected items" : "Experimental Forge mode is disabled", help: installActionHelp("forge", config, items, scope) },
-    { title: "Preview", value: "preview", description: "Show planned native writes/actions", help: installActionHelp("preview", config, items, scope) },
-    { title: "Scope", value: "scope", description: `Current: ${scopeLabel(scope)}`, help: installActionHelp("scope", config, items, scope) },
-    { title: "Cancel", value: "cancel", description: "Return to Souk", help: "Return to the previous Souk screen without installing, previewing, opening Forge, or changing scope." },
-  ]
-  const action = await showMenu(api, { title: `${items.length} selected item(s)`, options })
-  if (!action || action === "cancel") return
-  if (action === "scope") return installMenu(api, config, items)
-  if (action === "preview") {
-    const preview = await previewNativeInstall(items, scope, config.install)
-    await showInfo(api, { title: "Native Install Preview", message: previewText(preview.summary, preview.warnings) })
-    return installMenu(api, config, items)
-  }
-  if (action === "safe") {
-    const preview = await previewNativeInstall(items, scope, config.install)
-    const ok = await showConfirm(api, {
-      title: "Safe install?",
-      message: previewText(preview.summary, preview.warnings),
-    })
-    if (!ok) return
-    const result = await nativeInstall(api, items, scope, { confirm: (title, message) => showConfirm(api, { title, message }) }, config.install)
-    await showInfo(api, { title: "Native Install Result", message: [...result.installed, ...result.failed].join("\n") || "Nothing changed." })
-    return
-  }
-  if (action === "forge") {
-    if (!config.forge.enabled) {
-      const enable = await showConfirm(api, { title: "Enable Forge?", message: "Forge is experimental. Kāf can make mistakes, but starts in plan mode and must ask before action mode. Enable Forge now?" })
-      if (!enable) return
-      config.forge.enabled = true
-      await saveSidecarWithToast(api, config)
+  while (true) {
+    const options: WizardSelectOption<string>[] = [
+      { title: "Safe install", value: "safe", description: "Use deterministic native installer where Souk can verify one", help: installActionHelp("safe", config, items, scope) },
+      { title: "Forge with Kāf", value: "forge", description: config.forge.enabled ? "Open an LLM-assisted Kāf session for all selected items" : "Experimental Forge mode is disabled", help: installActionHelp("forge", config, items, scope) },
+      { title: "Preview", value: "preview", description: "Show planned native writes/actions", help: installActionHelp("preview", config, items, scope) },
+      { title: "Scope", value: "scope", description: `Current: ${scopeLabel(scope)}`, help: installActionHelp("scope", config, items, scope) },
+      { title: "Cancel", value: "cancel", description: "Return to Souk", help: "Return to the previous Souk screen without installing, previewing, opening Forge, or changing scope." },
+    ]
+    const action = await showMenu(api, { title: `${items.length} selected item(s)`, options })
+    if (!action || action === "cancel") return
+    if (action === "scope") {
+      const nextScope = await askScope(api)
+      if (nextScope) scope = nextScope
+      continue
     }
-    const ok = await showConfirm(api, {
-      title: "Open Forge with Kāf?",
-      message: forgeConfirmText(items, scope),
-    })
-    if (!ok) return
-    try {
-      const sessionID = await openForge(api, config, items, scope)
-      api.ui.toast({ variant: "success", message: `Opened Souk Forge session ${sessionID}` })
-    } catch (error) {
-      api.ui.toast({ variant: "error", message: error instanceof Error ? error.message : String(error) })
+    if (action === "preview") {
+      const preview = await previewNativeInstall(items, scope, config.install)
+      await showInfo(api, { title: "Native Install Preview", message: previewText(preview.summary, preview.warnings) })
+      continue
+    }
+    if (action === "safe") {
+      const preview = await previewNativeInstall(items, scope, config.install)
+      const ok = await showConfirm(api, {
+        title: "Safe install?",
+        message: previewText(preview.summary, preview.warnings),
+      })
+      if (!ok) return
+      const result = await nativeInstall(api, items, scope, { confirm: (title, message) => showConfirm(api, { title, message }) }, config.install)
+      await showInfo(api, { title: "Native Install Result", message: [...result.installed, ...result.failed].join("\n") || "Nothing changed." })
+      return
+    }
+    if (action === "forge") {
+      if (!config.forge.enabled) {
+        const enable = await showConfirm(api, { title: "Enable Forge?", message: "Forge is experimental. Kāf can make mistakes, but starts in plan mode and must ask before action mode. Enable Forge now?" })
+        if (!enable) return
+        config.forge.enabled = true
+        await saveSidecarWithToast(api, config)
+      }
+      const ok = await showConfirm(api, {
+        title: "Open Forge with Kāf?",
+        message: forgeConfirmText(items, scope),
+      })
+      if (!ok) return
+      try {
+        const sessionID = await openForge(api, config, items, scope)
+        api.ui.toast({ variant: "success", message: `Opened Souk Forge session ${sessionID}` })
+      } catch (error) {
+        api.ui.toast({ variant: "error", message: error instanceof Error ? error.message : String(error) })
+      }
+      return
     }
   }
 }
@@ -1591,7 +1594,7 @@ async function showSoukInfo(api: TuiPluginApi) {
       "Press i on menu rows, install actions, scopes, settings, backups, and browser items. Souk should explain what the highlighted thing does, where data comes from, what it may write, and what risks matter.",
       "",
       "Item Browser",
-      "Browse items shows marketplace/cache entries only. Installed plugins are intentionally excluded. Enter toggles selection. Space opens the install menu for selected items, or for the highlighted item when nothing is selected. / searches names, descriptions, tags, kinds, sources, repos, aliases, and install specs. i opens an item appraisal and returns to the browser. s opens Kāf settings and returns to the browser. r refreshes sources and returns to the browser. Shift+Up/Down or Ctrl+Up/Down jumps kind groups. Shift+Left/Right jumps tag groups. Esc returns to the main menu.",
+      "Browse items shows marketplace/cache entries only. Installed plugins are intentionally excluded. Enter toggles selection. Space opens the install menu only for items explicitly selected with Enter. / searches names, descriptions, tags, kinds, sources, repos, aliases, and install specs. i opens an item appraisal and returns to the browser. s opens Kāf settings and returns to the browser. r refreshes sources and returns to the browser. Shift+Up/Down or Ctrl+Up/Down jumps kind groups. Shift+Left/Right jumps tag groups. Esc returns to the main menu.",
       "",
       "Installed Plugins",
       "Installed plugins is a separate runtime management view. It is table-shaped like the item browser, but has no batch selection, install menu, Forge, preview, or scope prompt. Enter toggles the highlighted plugin on or off through OpenCode's plugin activate/deactivate API. i opens plugin details. r refreshes the plugin list. Esc returns to the main menu.",
