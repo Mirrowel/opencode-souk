@@ -406,6 +406,27 @@ export function debugLog(title: string, message: string, enabled = debugEnabled(
   }
 }
 
+export function debugLogData(title: string, data: unknown, enabled = debugEnabled()) {
+  if (!enabled) return
+  debugLog(title, JSON.stringify(redactDebugValue(data), null, 2), true)
+}
+
+function redactDebugValue(value: unknown, depth = 0): unknown {
+  if (depth > 6) return "[truncated]"
+  if (typeof value === "string") return value.length > 800 ? `${value.slice(0, 800)}...[truncated]` : value
+  if (typeof value !== "object" || value === null) return value
+  if (Array.isArray(value)) return value.slice(0, 50).map((item) => redactDebugValue(item, depth + 1))
+  const out: Record<string, unknown> = {}
+  for (const [key, item] of Object.entries(value)) {
+    if (/token|secret|password|passwd|api[-_]?key|authorization|auth|credential|cookie|bearer/i.test(key)) {
+      out[key] = "[redacted]"
+      continue
+    }
+    out[key] = redactDebugValue(item, depth + 1)
+  }
+  return out
+}
+
 export function loadCache(file = defaultCachePath()): CacheFile {
   if (!existsSync(file)) return emptyCache()
   try {

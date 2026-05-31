@@ -2,7 +2,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Config, Plugin } from "@opencode-ai/plugin"
 import { tool } from "@opencode-ai/plugin/tool"
-import { debugLog, loadSidecarSafe, personalityDescription, RegistryItem as RegistryItemSchema, splitModelRef, type RegistryItem, type ScopeChoice } from "./config.js"
+import { debugLog, debugLogData, loadSidecarSafe, personalityDescription, RegistryItem as RegistryItemSchema, splitModelRef, type RegistryItem, type ScopeChoice } from "./config.js"
 import { nativeInstall, previewNativeInstall, scopeLabel } from "./install.js"
 import { loadRegistry } from "./registry.js"
 
@@ -32,13 +32,16 @@ const plugin: Plugin = async ({ client }) => {
           planned_actions: tool.schema.array(tool.schema.string()).describe("Concrete writes, installs, commands, or config changes planned."),
         },
         async execute(args, context) {
+          debugLogData("Kāf action request tool called", { sessionID: context.sessionID, agent: context.agent, risks: args.security_risks.length, actions: args.planned_actions.length, planLength: args.plan.length })
           if (context.agent !== KAF_PLAN && context.agent !== KAF_ACTION) {
+            debugLogData("Kāf action request denied", { sessionID: context.sessionID, agent: context.agent, reason: "non-Kāf agent" })
             return {
               title: "Souk action denied",
               output: "This tool is exclusive to Kāf Forge agents and cannot be used by this agent.",
             }
           }
           if (context.agent === KAF_ACTION) {
+            debugLogData("Kāf action request already action", { sessionID: context.sessionID, agent: context.agent })
             return {
               title: "Already in action mode",
               output: "This Forge session is already using Kāf action mode. Continue executing only the approved plan.",
@@ -60,6 +63,7 @@ const plugin: Plugin = async ({ client }) => {
           ].join("\n")
 
           try {
+            debugLogData("Kāf action approval prompt", { sessionID: context.sessionID, risks, actions })
             await context.ask({
               permission: ACTION_TOOL,
               patterns: ["Switch Kāf Forge session to action mode"],
@@ -71,7 +75,8 @@ const plugin: Plugin = async ({ client }) => {
                 actions,
               },
             })
-          } catch {
+          } catch (error) {
+            debugLogData("Kāf action approval denied", { sessionID: context.sessionID, error: error instanceof Error ? error.message : String(error) })
             return {
               title: "Action mode not approved",
               output: [
@@ -82,6 +87,7 @@ const plugin: Plugin = async ({ client }) => {
           }
 
           approvedActionSessions.set(context.sessionID, { plan: args.plan, risks, actions, approvedAt: Date.now() })
+          debugLogData("Kāf action approval recorded", { sessionID: context.sessionID, risks, actions, ttlMs: ACTION_APPROVAL_TTL_MS })
           queueActionContinuation(client, context.sessionID, args.plan, risks, actions)
           return {
             title: "Kāf action approved",
@@ -97,11 +103,16 @@ const plugin: Plugin = async ({ client }) => {
           refresh: tool.schema.boolean().default(false).describe("Fetch sources before searching instead of using cache."),
         },
         async execute(args, context) {
-          if (!isKaf(context.agent)) return deniedTool(REGISTRY_SEARCH_TOOL)
+          debugLogData("Kāf registry search called", { sessionID: context.sessionID, agent: context.agent, query: args.query, limit: args.limit, refresh: args.refresh })
+          if (!isKaf(context.agent)) {
+            debugLogData("Kāf registry search denied", { sessionID: context.sessionID, agent: context.agent })
+            return deniedTool(REGISTRY_SEARCH_TOOL)
+          }
           const loaded = loadSidecarSafe()
           const cache = await loadRegistry(loaded.config, { force: args.refresh })
           const terms = args.query.toLowerCase().split(/\s+/).filter(Boolean)
           const results = cache.items.filter((item) => terms.every((term) => registryHaystack(item).includes(term))).slice(0, args.limit)
+          debugLogData("Kāf registry search result", { sessionID: context.sessionID, query: args.query, cacheItems: cache.items.length, resultCount: results.length, resultIds: results.map((item) => item.id) })
           return {
             title: `Souk registry search: ${results.length} result(s)`,
             output: JSON.stringify({ fetchedAt: cache.fetchedAt, sourceStatus: cache.sourceStatus, results }, null, 2),
@@ -112,11 +123,17 @@ const plugin: Plugin = async ({ client }) => {
         description: "Kāf-only read-only tool. Preview Souk deterministic native install actions for selected registry item JSON and scope.",
         args: nativeToolArgs(),
         async execute(args, context) {
-          if (!isKaf(context.agent)) return deniedTool(NATIVE_PREVIEW_TOOL)
+          debugLogData("Kāf native preview called", { sessionID: context.sessionID, agent: context.agent, scopeKind: args.scope_kind, projectPath: args.project_path, itemsJsonLength: args.items_json.length })
+          if (!isKaf(context.agent)) {
+            debugLogData("Kāf native preview denied", { sessionID: context.sessionID, agent: context.agent })
+            return deniedTool(NATIVE_PREVIEW_TOOL)
+          }
           const loaded = loadSidecarSafe()
           const scope = parseToolScope(args.scope_kind, args.project_path, context)
           const items = parseToolItems(args.items_json)
+          debugLogData("Kāf native preview parsed", { sessionID: context.sessionID, scope: scopeLabel(scope), items: items.map(debugItem) })
           const preview = await previewNativeInstall(items, scope, loaded.config.install)
+          debugLogData("Kāf native preview result", { sessionID: context.sessionID, supported: preview.supported, warningCount: preview.warnings.length })
           return {
             title: `Souk native preview: ${preview.supported ? "supported" : "unsupported"}`,
             output: [`Scope: ${scopeLabel(scope)}`, "", preview.summary, "", "Warnings:", ...preview.warnings.map((warning) => `- ${warning}`)].join("\n"),
@@ -128,13 +145,16 @@ const plugin: Plugin = async ({ client }) => {
         description: "Kāf action-mode-only tool. Execute Souk deterministic native install actions for approved registry item JSON and scope. Prefer this over manual config edits for supported items.",
         args: nativeToolArgs(),
         async execute(args, context) {
+          debugLogData("Kāf native install called", { sessionID: context.sessionID, agent: context.agent, scopeKind: args.scope_kind, projectPath: args.project_path, itemsJsonLength: args.items_json.length })
           if (context.agent !== KAF_ACTION) {
+            debugLogData("Kāf native install denied", { sessionID: context.sessionID, agent: context.agent, reason: "not action mode" })
             return {
               title: "Souk native install denied",
               output: "souk_native_install is only available to Kāf action mode after the user approves souk_request_action. In plan mode, use souk_native_preview instead.",
             }
           }
           if (!hasActionApproval(context.sessionID)) {
+            debugLogData("Kāf native install denied", { sessionID: context.sessionID, agent: context.agent, reason: "missing action approval" })
             return {
               title: "Souk native install denied",
               output: "This Forge session has not been approved by souk_request_action. Return to Kāf plan mode and ask for action approval before installing.",
@@ -143,7 +163,9 @@ const plugin: Plugin = async ({ client }) => {
           const loaded = loadSidecarSafe()
           const scope = parseToolScope(args.scope_kind, args.project_path, context)
           const items = parseToolItems(args.items_json)
+          debugLogData("Kāf native install parsed", { sessionID: context.sessionID, scope: scopeLabel(scope), items: items.map(debugItem) })
           const preview = await previewNativeInstall(items, scope, loaded.config.install)
+          debugLogData("Kāf native install approval prompt", { sessionID: context.sessionID, scope: scopeLabel(scope), itemCount: items.length, supported: preview.supported, warnings: preview.warnings })
           await context.ask({
             permission: NATIVE_INSTALL_TOOL,
             patterns: [`Native install ${items.length} item(s) to ${scopeLabel(scope)}`],
@@ -152,10 +174,12 @@ const plugin: Plugin = async ({ client }) => {
           })
           const result = await nativeInstall({}, items, scope, {
             confirm: async (title, message) => {
+              debugLogData("Kāf native install nested approval", { sessionID: context.sessionID, title, messageLength: message.length })
               await context.ask({ permission: NATIVE_INSTALL_TOOL, patterns: [title], always: [], metadata: { title, summary: message } })
               return true
             },
           }, loaded.config.install)
+          debugLogData("Kāf native install result", { sessionID: context.sessionID, installed: result.installed, failed: result.failed })
           return {
             title: "Souk native install result",
             output: ["Installed:", ...result.installed.map((line) => `- ${line}`), "", "Failed:", ...result.failed.map((line) => `- ${line}`)].join("\n"),
@@ -181,6 +205,10 @@ function isKaf(agent: string) {
 
 function deniedTool(name: string) {
   return { title: "Souk tool denied", output: `${name} is exclusive to Kāf Forge agents and cannot be used by this agent.` }
+}
+
+function debugItem(item: RegistryItem) {
+  return { id: item.id, name: item.name, kind: item.kind, confidence: item.confidence, source: item.source, repoUrl: item.repoUrl, install: item.install ? { type: item.install.type, spec: item.install.spec, specs: item.install.specs, name: item.install.name, verified: item.install.verified } : undefined }
 }
 
 function parseToolItems(json: string): RegistryItem[] {
@@ -224,7 +252,7 @@ function installSoukSkillPath(config: Config) {
 function installKafAgents(config: Config) {
   const loaded = loadSidecarSafe()
   const sidecar = loaded.config
-  if (loaded.error) debugLog("Souk config parse failed", `Using defaults for Kāf agents: ${loaded.error}`, true)
+  if (loaded.error) debugLog("Souk config parse failed", `Using defaults for Kāf agents: ${loaded.error}`)
   const model = splitModelRef(sidecar.forge.agent.model)
   const promptBase = [
     "You are Kāf, the dedicated OpenCode Souk Forge agent.",
@@ -318,7 +346,7 @@ function queueActionContinuation(client: unknown, sessionID: string, plan: strin
     ...actions.map((action) => `- ${action}`),
   ].join("\n")
   void waitForIdleThenPrompt(api, sessionID, prompt).catch((error) => {
-    debugLog("Kāf action continuation failed", error instanceof Error ? error.message : String(error), true)
+    debugLog("Kāf action continuation failed", error instanceof Error ? error.message : String(error))
   })
 }
 
@@ -326,21 +354,30 @@ async function waitForIdleThenPrompt(api: { session?: { status?: (input?: unknow
   for (let attempt = 0; attempt < 120; attempt++) {
     const status = await api.session?.status?.().catch(() => undefined)
     const current = status?.data?.[sessionID]
+    if (attempt === 0 || attempt % 20 === 0 || current?.type === "idle") debugLogData("Kāf action continuation poll", { sessionID, attempt, status: current?.type ?? "unknown" })
     if (!current || current.type === "idle") {
       const payload = { sessionID, agent: KAF_ACTION, parts: [{ type: "text", text: prompt }] }
       await (api.session?.promptAsync?.(payload) ?? api.session?.prompt?.(payload))
+      debugLogData("Kāf action continuation queued", { sessionID, agent: KAF_ACTION, promptLength: prompt.length })
       return
     }
     await sleep(500)
   }
-  debugLog("Kāf action continuation failed", `Session ${sessionID} did not become idle before timeout.`, true)
+  debugLog("Kāf action continuation failed", `Session ${sessionID} did not become idle before timeout.`)
 }
 
 function hasActionApproval(sessionID: string) {
   const approval = approvedActionSessions.get(sessionID)
-  if (!approval) return false
-  if (Date.now() - approval.approvedAt <= ACTION_APPROVAL_TTL_MS) return true
+  if (!approval) {
+    debugLogData("Kāf action approval missing", { sessionID })
+    return false
+  }
+  if (Date.now() - approval.approvedAt <= ACTION_APPROVAL_TTL_MS) {
+    debugLogData("Kāf action approval valid", { sessionID, ageMs: Date.now() - approval.approvedAt })
+    return true
+  }
   approvedActionSessions.delete(sessionID)
+  debugLogData("Kāf action approval expired", { sessionID, ageMs: Date.now() - approval.approvedAt })
   return false
 }
 

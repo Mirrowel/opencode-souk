@@ -4,7 +4,7 @@ import { homedir } from "node:os"
 import type { TuiPluginApi } from "@opencode-ai/plugin/tui"
 import { parse, stringify } from "comment-json"
 import type { ItemKind, RegistryItem, ScopeChoice, SidecarConfig } from "./config.js"
-import { debugLog } from "./config.js"
+import { debugLog, debugLogData } from "./config.js"
 
 export type NativePreview = {
   supported: boolean
@@ -35,20 +35,35 @@ const OPENCODE_SCHEMA = "https://opencode.ai/config.json"
 const TUI_SCHEMA = "https://opencode.ai/tui.json"
 const THEME_SCHEMA = "https://opencode.ai/theme.json"
 
+function debugItem(item: RegistryItem) {
+  return { id: item.id, name: item.name, kind: item.kind, confidence: item.confidence, source: item.source, repoUrl: item.repoUrl, install: item.install ? { type: item.install.type, spec: item.install.spec, specs: item.install.specs, name: item.install.name, verified: item.install.verified } : undefined }
+}
+
 export async function previewNativeInstall(items: RegistryItem[], scope: ScopeChoice, settings?: InstallSettings): Promise<NativePreview> {
+  const started = Date.now()
+  debugLogData("Native preview start", { scope: scopeLabel(scope), items: items.map(debugItem) })
   const plans = await Promise.all(items.map((item) => planInstall(item, scope, settings)))
-  return {
+  const preview = {
     supported: plans.some((plan) => plan.supported),
     summary: plans.flatMap((plan) => plan.actions.length ? plan.actions : [`${plan.item.name}: no deterministic native action`]).join("\n"),
     warnings: plans.flatMap((plan) => plan.warnings),
   }
+  debugLogData("Native preview result", {
+    durationMs: Date.now() - started,
+    scope: scopeLabel(scope),
+    supported: preview.supported,
+    plans: plans.map((plan) => ({ item: debugItem(plan.item), supported: plan.supported, actions: plan.actions, warnings: plan.warnings })),
+  })
+  return preview
 }
 
 export async function nativeInstall(api: Partial<TuiPluginApi>, items: RegistryItem[], scope: ScopeChoice, callbacks: NativeInstallCallbacks = {}, settings?: InstallSettings) {
   debugLog("Native install start", `${items.length} item(s) -> ${scopeLabel(scope)}`)
+  debugLogData("Native install detail start", { scope: scopeLabel(scope), items: items.map(debugItem), settings })
   const installed: string[] = []
   const failed: string[] = []
-  const planned = await Promise.all(items.map(async (item) => ({ item, plan: await planInstall(item, scope, settings).catch((error) => ({ item, supported: false, actions: [], warnings: [error instanceof Error ? error.message : String(error)] } satisfies PlannedInstall)) })))
+  const planned = await Promise.all(items.map(async (item) => ({ item, plan: await planInstall(item, scope, settings).catch((error) => ({ item, supported: false, actions: [], warnings: [error instanceof Error ? error.message : String(error)], execute: undefined } satisfies PlannedInstall)) })))
+  debugLogData("Native install planned", { scope: scopeLabel(scope), planned: planned.map(({ item, plan }) => ({ item: debugItem(item), supported: plan.supported, actions: plan.actions, warnings: plan.warnings, executable: Boolean(plan.execute) })) })
   const supported = planned.filter(({ plan }) => plan.supported && plan.execute)
   let backupPath: string | undefined
   if (supported.length) {
@@ -59,14 +74,19 @@ export async function nativeInstall(api: Partial<TuiPluginApi>, items: RegistryI
     try {
       if (!plan.supported || !plan.execute) {
         failed.push(`${item.name}: ${plan.warnings[0] ?? "no deterministic native installer"}`)
+        debugLogData("Native install skipped unsupported", { item: debugItem(item), warnings: plan.warnings })
         continue
       }
+      debugLogData("Native install execute start", { item: debugItem(item), actions: plan.actions })
       installed.push(...await plan.execute(api, callbacks))
+      debugLogData("Native install execute success", { item: debugItem(item) })
     } catch (error) {
       failed.push(`${item.name}: ${error instanceof Error ? error.message : String(error)}`)
+      debugLogData("Native install execute failed", { item: debugItem(item), error: error instanceof Error ? error.message : String(error) })
     }
   }
   debugLog("Native install result", `installed=${installed.length}; failed=${failed.length}`)
+  debugLogData("Native install detail result", { scope: scopeLabel(scope), backupPath, installed, failed })
   return { installed, failed }
 }
 
@@ -75,6 +95,7 @@ function createInstallBackup(scope: ScopeChoice, items: RegistryItem[]) {
   const root = join(globalConfigDir(), "souk-install-backups", `${stamp}-${scope.kind}`)
   mkdirSync(root, { recursive: true })
   const candidates = scope.kind === "global" ? globalBackupCandidates() : projectBackupCandidates(scope.path)
+  debugLogData("Install backup start", { scope, root, candidates: candidates.map((candidate) => candidate.label), items: items.map(debugItem) })
   const copied: string[] = []
   for (const candidate of candidates) {
     if (!existsSync(candidate.path)) continue
@@ -90,6 +111,7 @@ function createInstallBackup(scope: ScopeChoice, items: RegistryItem[]) {
     copied,
   }, null, 2)}\n`)
   debugLog("Install backup created", `${root}; copied=${copied.length}`)
+  debugLogData("Install backup detail", { root, copied })
   return root
 }
 
@@ -124,6 +146,7 @@ function projectBackupCandidates(project: string) {
 }
 
 async function planInstall(item: RegistryItem, scope: ScopeChoice, settings?: InstallSettings): Promise<PlannedInstall> {
+  debugLogData("Plan install item", { item: debugItem(item), scope: scopeLabel(scope) })
   if (item.kind === "plugin") return planPluginInstall(item, scope)
   if (item.kind === "mcp") return planMcpInstall(item, scope, settings)
   if (item.kind === "agent") return planAgentInstall(item, scope)
@@ -369,7 +392,11 @@ async function skillFilesFor(item: RegistryItem): Promise<Array<{ name: string; 
 
 async function githubFiles(repoUrl: string | undefined, kind: ItemKind): Promise<RemoteFile[]> {
   const parsed = parseGitHubRepo(repoUrl)
-  if (!parsed) return []
+  if (!parsed) {
+    debugLogData("GitHub file discovery skipped", { repoUrl, kind, reason: "not a GitHub repo URL" })
+    return []
+  }
+  const started = Date.now()
   const repoInfo = await fetchJson(`https://api.github.com/repos/${parsed.owner}/${parsed.repo}`)
   const defaultBranch = typeof repoInfo.default_branch === "string" ? repoInfo.default_branch : "main"
   const tree = await fetchJson(`https://api.github.com/repos/${parsed.owner}/${parsed.repo}/git/trees/${encodeURIComponent(parsed.branch ?? defaultBranch)}?recursive=1`)
@@ -380,6 +407,7 @@ async function githubFiles(repoUrl: string | undefined, kind: ItemKind): Promise
     return [rec.path]
   }).filter((path) => candidatePath(path, kind))
   const selected = narrowCandidates(paths, parsed.path, kind)
+  debugLogData("GitHub file discovery", { repoUrl, kind, owner: parsed.owner, repo: parsed.repo, branch: parsed.branch ?? defaultBranch, requestedPath: parsed.path, candidates: paths.length, selected: selected.length, durationMs: Date.now() - started })
   return Promise.all(selected.map(async (path) => ({ path, content: await fetchText(`https://raw.githubusercontent.com/${parsed.owner}/${parsed.repo}/${encodeURIComponent(parsed.branch ?? defaultBranch).replace(/%2F/g, "/")}/${path}`) })))
 }
 
@@ -490,8 +518,10 @@ function convertClaudeMcp(map: JsonRecord, warnings: string[]) {
 }
 
 function patchJsonc(path: string, schema: string, mutate: (doc: JsonRecord) => void) {
+  const existed = existsSync(path)
   const doc = readJsonc(path, schema)
   mutate(doc)
+  debugLogData("Patch JSONC", { path, schema, existed, keys: Object.keys(doc) })
   writeTextAtomic(path, `${stringify(doc, null, 2)}\n`)
 }
 
@@ -516,12 +546,20 @@ function appendPluginSpec(doc: JsonRecord, spec: string) {
 
 async function addRuntimeMcp(api: Partial<TuiPluginApi>, configs: Record<string, JsonRecord>, scope: ScopeChoice) {
   const client = api.client as unknown as { mcp?: { add?: (input: unknown) => Promise<unknown>; connect?: (input: unknown) => Promise<unknown> } }
-  if (!client.mcp?.add) return
+  if (!client.mcp?.add) {
+    debugLogData("Runtime MCP add skipped", { reason: "api.client.mcp.add unavailable", scope: scopeLabel(scope), names: Object.keys(configs) })
+    return
+  }
   for (const [name, config] of Object.entries(configs)) {
     try {
+      debugLogData("Runtime MCP add start", { name, scope: scopeLabel(scope), config })
       await client.mcp.add({ name, config, ...(scope.kind === "project" ? { directory: scope.path } : {}) })
-      if (client.mcp.connect) await client.mcp.connect({ name, ...(scope.kind === "project" ? { directory: scope.path } : {}) }).catch(() => undefined)
-    } catch {
+      if (client.mcp.connect) await client.mcp.connect({ name, ...(scope.kind === "project" ? { directory: scope.path } : {}) }).catch((error) => {
+        debugLogData("Runtime MCP connect failed", { name, error: error instanceof Error ? error.message : String(error) })
+      })
+      debugLogData("Runtime MCP add complete", { name, scope: scopeLabel(scope) })
+    } catch (error) {
+      debugLogData("Runtime MCP add failed", { name, scope: scopeLabel(scope), error: error instanceof Error ? error.message : String(error) })
       // Persistent config is the source of truth. Runtime MCP add is best-effort because
       // some servers require restart, auth, env, or credentials before connecting.
     }
@@ -546,15 +584,21 @@ function ensureRecord(doc: JsonRecord, key: string): JsonRecord {
 function writeNewFile(path: string, content: string) {
   if (existsSync(path)) {
     const current = readFileSync(path, "utf8")
-    if (normalizeNewlines(current) === normalizeNewlines(content)) return
+    if (normalizeNewlines(current) === normalizeNewlines(content)) {
+      debugLogData("Write new file skipped", { path, reason: "identical content already exists" })
+      return
+    }
+    debugLogData("Write new file conflict", { path })
     throw new Error(`${path} already exists with different content. Refusing to overwrite.`)
   }
+  debugLogData("Write new file", { path, bytes: Buffer.byteLength(content, "utf8") })
   writeTextAtomic(path, content.endsWith("\n") ? content : `${content}\n`)
 }
 
 function writeTextAtomic(path: string, content: string) {
   mkdirSync(dirname(path), { recursive: true })
   const temp = `${path}.tmp-${process.pid}-${Date.now()}`
+  debugLogData("Atomic write", { path, temp, bytes: Buffer.byteLength(content, "utf8") })
   writeFileSync(temp, content, "utf8")
   renameSync(temp, path)
 }

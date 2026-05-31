@@ -9,6 +9,8 @@ import {
   deleteAllFullBackups,
   deleteFullBackup,
   confidenceRank,
+  debugLog,
+  debugLogData,
   debugLogPath,
   defaultConfigDir,
   defaultCachePath,
@@ -299,6 +301,7 @@ function visibleMarketplaceItems(cache: CacheFile, config: SidecarConfig, query:
 async function openSouk(api: TuiPluginApi, force = false) {
   const loaded = loadSidecarSafe(defaultSidecarPath())
   const config = loaded.config
+  debugLogData("TUI open Souk", { force, configParseError: loaded.error, cachePath: defaultCachePath(), configPath: defaultSidecarPath(), debug: config.debug })
   setWizardDialogSize(api, config.ui.width)
   setWizardDialogHeight(api, config.ui.height)
   setWizardDialogHeightPercent(api, effectiveUiHeightPercent(config.ui))
@@ -306,6 +309,7 @@ async function openSouk(api: TuiPluginApi, force = false) {
   if (loaded.error) api.ui.toast({ variant: "error", message: `Souk config failed to parse; defaults are active: ${loaded.error}` })
   let cache = loadCache(defaultCachePath())
   if (force || (config.cache.fetch_on_empty && cache.items.length === 0)) {
+    debugLogData("TUI registry fetch from open", { force, cacheItems: cache.items.length, fetchOnEmpty: config.cache.fetch_on_empty })
     api.ui.toast({ variant: "info", message: force ? "Refreshing Souk sources..." : "Souk cache is empty; fetching sources..." })
     cache = await loadRegistry(config, { force })
     api.ui.toast({ variant: cache.items.length > 0 ? "success" : "warning", message: `Souk cache has ${cache.items.length} marketplace item(s).` })
@@ -327,6 +331,7 @@ async function mainMenu(api: TuiPluginApi, config: SidecarConfig, cache: CacheFi
       { title: "Close", value: "close", description: "Leave the souk", help: mainMenuHelp("close", api, config, cache) },
     ],
   })
+  debugLogData("TUI main menu action", { action, cacheItems: cache.items.length, forgeEnabled: config.forge.enabled, configParseError })
   if (!action || action === "close") return
   if (action === "browse") {
     const next = await browseItems(api, config, cache)
@@ -337,6 +342,7 @@ async function mainMenu(api: TuiPluginApi, config: SidecarConfig, cache: CacheFi
     return mainMenu(api, config, cache, configParseError)
   }
   if (action === "refresh") {
+    debugLog("TUI refresh sources", "Manual refresh selected from main menu")
     const next = await loadRegistry(config, { force: true })
     api.ui.toast({ variant: "success", message: `Refreshed ${next.items.length} marketplace item(s).` })
     return mainMenu(api, config, next, configParseError)
@@ -459,6 +465,7 @@ function mainMenuHelp(action: "browse" | "installed" | "refresh" | "forge" | "di
 
 async function browseItems(api: TuiPluginApi, config: SidecarConfig, cache: CacheFile): Promise<{ config: SidecarConfig; cache: CacheFile }> {
   let state: BrowserState = { config, cache, cursor: 0, selected: new Set(), search: "" }
+  debugLogData("TUI browse open", { cacheItems: cache.items.length, hiddenItems: Object.keys(config.hidden).length })
   while (true) {
     const action = await showBrowserOnce(api, state)
     if (!action) return { config: state.config, cache: state.cache }
@@ -480,11 +487,13 @@ async function browseItems(api: TuiPluginApi, config: SidecarConfig, cache: Cach
       const nextSearch = await showPrompt(api, { title: "Search marketplace", placeholder: "name, kind, tag, source, repo... empty clears", value: state.search })
       if (nextSearch !== undefined) {
         state = { ...state, search: nextSearch.trim(), cursor: 0 }
+        debugLogData("TUI marketplace search", { query: state.search, resultCount: visibleMarketplaceItems(state.cache, state.config, state.search).length })
       }
       continue
     }
     if (action.action === "refresh") {
       try {
+        debugLogData("TUI browser refresh", { cacheItems: state.cache.items.length, search: state.search })
         const next = await loadRegistry(state.config, { force: true })
         state = { ...state, cache: next, cursor: Math.min(state.cursor, Math.max(0, visibleMarketplaceItems(next, state.config, state.search).length - 1)) }
         api.ui.toast({ variant: "success", message: `Refreshed ${next.items.length} marketplace item(s).` })
@@ -494,6 +503,7 @@ async function browseItems(api: TuiPluginApi, config: SidecarConfig, cache: Cach
       continue
     }
     if (action.action === "install") {
+      debugLogData("TUI browser install action", { items: action.items.map(debugSoukItem) })
       await installMenu(api, state.config, action.items)
       continue
     }
@@ -840,8 +850,13 @@ function InstalledPluginsDialog(props: { api: TuiPluginApi; initialState: Instal
 }
 
 async function installMenu(api: TuiPluginApi, config: SidecarConfig, items: SoukItem[]) {
+  debugLogData("TUI install menu open", { items: items.map(debugSoukItem), forgeEnabled: config.forge.enabled })
   let scope = await askScope(api)
-  if (!scope) return
+  if (!scope) {
+    debugLog("TUI install menu cancelled", "No install scope selected")
+    return
+  }
+  debugLogData("TUI install scope selected", { scope: scopeLabel(scope), items: items.map(debugSoukItem) })
   while (true) {
     const options: WizardSelectOption<string>[] = [
       { title: "Safe install", value: "safe", description: "Use deterministic native installer where Souk can verify one", help: installActionHelp("safe", config, items, scope) },
@@ -851,31 +866,44 @@ async function installMenu(api: TuiPluginApi, config: SidecarConfig, items: Souk
       { title: "Cancel", value: "cancel", description: "Return to Souk", help: "Return to the previous Souk screen without installing, previewing, opening Forge, or changing scope." },
     ]
     const action = await showMenu(api, { title: `${items.length} selected item(s)`, options })
+    debugLogData("TUI install menu action", { action, scope: scopeLabel(scope), items: items.map(debugSoukItem) })
     if (!action || action === "cancel") return
     if (action === "scope") {
       const nextScope = await askScope(api)
-      if (nextScope) scope = nextScope
+      if (nextScope) {
+        debugLogData("TUI install scope changed", { from: scopeLabel(scope), to: scopeLabel(nextScope) })
+        scope = nextScope
+      } else {
+        debugLogData("TUI install scope unchanged", { scope: scopeLabel(scope), reason: "scope picker cancelled" })
+      }
       continue
     }
     if (action === "preview") {
+      debugLogData("TUI native preview requested", { scope: scopeLabel(scope), items: items.map(debugSoukItem) })
       const preview = await previewNativeInstall(items, scope, config.install)
+      debugLogData("TUI native preview complete", { scope: scopeLabel(scope), supported: preview.supported, warnings: preview.warnings })
       await showInfo(api, { title: "Native Install Preview", message: previewText(preview.summary, preview.warnings) })
       continue
     }
     if (action === "safe") {
+      debugLogData("TUI native safe install requested", { scope: scopeLabel(scope), items: items.map(debugSoukItem) })
       const preview = await previewNativeInstall(items, scope, config.install)
       const ok = await showConfirm(api, {
         title: "Safe install?",
         message: previewText(preview.summary, preview.warnings),
       })
+      debugLogData("TUI native safe install confirmation", { approved: ok, scope: scopeLabel(scope), supported: preview.supported })
       if (!ok) return
       const result = await nativeInstall(api, items, scope, { confirm: (title, message) => showConfirm(api, { title, message }) }, config.install)
+      debugLogData("TUI native safe install result", { scope: scopeLabel(scope), installed: result.installed, failed: result.failed })
       await showInfo(api, { title: "Native Install Result", message: [...result.installed, ...result.failed].join("\n") || "Nothing changed." })
       return
     }
     if (action === "forge") {
       if (!config.forge.enabled) {
+        debugLog("TUI Forge enable prompt", "Forge selected while disabled")
         const enable = await showConfirm(api, { title: "Enable Forge?", message: "Forge is experimental. Kāf can make mistakes, but starts in plan mode and must ask before action mode. Enable Forge now?" })
+        debugLogData("TUI Forge enable response", { approved: enable })
         if (!enable) return
         config.forge.enabled = true
         await saveSidecarWithToast(api, config)
@@ -884,11 +912,14 @@ async function installMenu(api: TuiPluginApi, config: SidecarConfig, items: Souk
         title: "Open Forge with Kāf?",
         message: forgeConfirmText(items, scope),
       })
+      debugLogData("TUI Forge open confirmation", { approved: ok, scope: scopeLabel(scope), items: items.map(debugSoukItem) })
       if (!ok) return
       try {
         const sessionID = await openForge(api, config, items, scope)
+        debugLogData("TUI Forge opened", { sessionID, scope: scopeLabel(scope), items: items.map(debugSoukItem) })
         api.ui.toast({ variant: "success", message: `Opened Souk Forge session ${sessionID}` })
       } catch (error) {
+        debugLogData("TUI Forge open failed", { scope: scopeLabel(scope), error: error instanceof Error ? error.message : String(error) })
         api.ui.toast({ variant: "error", message: error instanceof Error ? error.message : String(error) })
       }
       return
@@ -952,12 +983,18 @@ async function askScope(api: TuiPluginApi): Promise<ScopeChoice | undefined> {
       { title: "Cancel", value: "cancel", description: "Return to Souk", help: "Return without selecting an install scope. No persistent write can happen without a scope." },
     ],
   })
+  debugLogData("TUI scope menu result", { picked })
   if (!picked || picked === "cancel") return
   if (picked === "global") return { kind: "global" }
   const fallback = api.state.path.worktree && api.state.path.worktree !== "/" ? api.state.path.worktree : api.state.path.directory
   const path = await showPrompt(api, { title: "Project path", placeholder: fallback, value: fallback })
+  debugLogData("TUI project scope prompt", { provided: Boolean(path), path: path || undefined })
   if (!path) return
   return { kind: "project", path }
+}
+
+function debugSoukItem(item: SoukItem) {
+  return { id: item.id, name: item.name, kind: item.kind, confidence: item.confidence, source: item.source, installed: item.installed ? { id: item.installed.id, active: item.installed.active, enabled: item.installed.enabled } : undefined, repoUrl: item.repoUrl, install: item.install ? { type: item.install.type, spec: item.install.spec, specs: item.install.specs, name: item.install.name, verified: item.install.verified } : undefined }
 }
 
 function selectedItems(items: SoukItem[], selected: Set<string>) {
@@ -1910,6 +1947,7 @@ function registerCommands(api: TuiPluginApi) {
 }
 
 function registerForgePromptSlot(api: TuiPluginApi) {
+  debugLog("TUI Forge prompt slot register", "Registering Kāf-only session_prompt replacement")
   api.slots.register({
     order: 1000,
     slots: {
@@ -1993,9 +2031,15 @@ function KafForgePrompt(props: { api: TuiPluginApi; props: TuiSlotProps<"session
   })
 
   async function submit() {
-    if (disabled()) return
+    if (disabled()) {
+      debugLogData("Kāf prompt submit blocked", { sessionID: props.props.session_id, mode: mode(), status: props.api.state.session.status(props.props.session_id)?.type, submitting: submitting(), disabledProp: props.props.disabled })
+      return
+    }
     const text = (input?.plainText ?? value()).trim()
-    if (!text) return
+    if (!text) {
+      debugLogData("Kāf prompt submit ignored", { sessionID: props.props.session_id, mode: mode(), reason: "empty input" })
+      return
+    }
     setSubmitting(true)
     try {
       const client = props.api.client as unknown as { session?: { promptAsync?: (input: unknown) => Promise<{ error?: unknown }>; prompt?: (input: unknown) => Promise<{ error?: unknown }> } }
@@ -2004,12 +2048,15 @@ function KafForgePrompt(props: { api: TuiPluginApi; props: TuiSlotProps<"session
         agent: mode(),
         parts: [{ type: "text", text }],
       }
+      debugLogData("Kāf prompt submit", { sessionID: props.props.session_id, agent: mode(), textLength: text.length })
       const result = client.session?.promptAsync ? await client.session.promptAsync(payload) : await client.session?.prompt?.(payload)
       if (result?.error) throw result.error
+      debugLogData("Kāf prompt submit complete", { sessionID: props.props.session_id, agent: mode() })
       setValue("")
       input?.clear?.()
       props.props.on_submit?.()
     } catch (error) {
+      debugLogData("Kāf prompt submit failed", { sessionID: props.props.session_id, agent: mode(), error: error instanceof Error ? error.message : String(error) })
       props.api.ui.toast({ variant: "error", message: error instanceof Error ? error.message : "Failed to submit Kāf prompt." })
     } finally {
       setSubmitting(false)

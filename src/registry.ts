@@ -1,5 +1,5 @@
 import type { CacheFile, Confidence, ItemKind, RegistryItem, SidecarConfig, SourceID, SourceRef } from "./config.js"
-import { CacheFile as CacheSchema, debugLog, loadCache, saveCache } from "./config.js"
+import { CacheFile as CacheSchema, debugLog, debugLogData, loadCache, saveCache } from "./config.js"
 
 type SourceStatus = NonNullable<CacheFile["sourceStatus"]>[string]
 type FetchResult = {
@@ -21,6 +21,16 @@ const KIND_PRIORITY: ItemKind[] = ["plugin", "mcp", "agent", "command", "theme",
 
 export async function loadRegistry(config: SidecarConfig, options: { force?: boolean } = {}): Promise<CacheFile> {
   const cached = loadCache()
+  debugLogData("Registry load requested", {
+    force: options.force === true,
+    cachedItems: cached.items.length,
+    cachedFetchedAt: cached.fetchedAt,
+    sources: {
+      opencodeCafe: { enabled: config.sources.opencode_cafe.enabled, url: config.sources.opencode_cafe.url },
+      awesomeOpencode: { enabled: config.sources.awesome_opencode.enabled, url: config.sources.awesome_opencode.url },
+      opencodeDocs: { enabled: config.sources.opencode_docs.enabled, url: config.sources.opencode_docs.url },
+    },
+  })
   if (!options.force && cached.items.length > 0) {
     debugLog("Registry cache hit", `${cached.items.length} item(s); fetched=${cached.fetchedAt ?? "never"}`)
     return cached
@@ -55,6 +65,14 @@ export async function loadRegistry(config: SidecarConfig, options: { force?: boo
     if (status.enabled && status.rawCount > 0 && status.items.length === 0 && !status.error) {
       errors[status.source] = `Source returned ${status.rawCount} raw item(s), but Souk normalized 0.`
     }
+    debugLogData("Registry source result", {
+      source: status.source,
+      enabled: status.enabled,
+      rawCount: status.rawCount,
+      normalizedCount: status.items.length,
+      warnings: status.warnings,
+      error: status.error,
+    })
   }
 
   const next = CacheSchema.parse({
@@ -65,6 +83,14 @@ export async function loadRegistry(config: SidecarConfig, options: { force?: boo
     sourceStatus,
   })
   debugLog("Registry refresh", `${next.items.length} item(s), raw=${items.length}, ${Object.keys(errors).length} error(s), ${Date.now() - started}ms`)
+  debugLogData("Registry refresh detail", {
+    durationMs: Date.now() - started,
+    rawItems: items.length,
+    dedupedItems: next.items.length,
+    multiSourceItems: next.items.filter((item) => item.sources.length > 1).length,
+    errors,
+    sourceStatus,
+  })
   if (next.items.length > 0 || Object.keys(errors).length > 0) saveCache(next)
   return next.items.length > 0 ? next : cached
 }
@@ -76,6 +102,7 @@ function skipped(source: Exclude<SourceID, "installed">): Promise<FetchResult> {
 async function fetchCafe(url: string | undefined): Promise<FetchResult> {
   const source = "opencode-cafe" as const
   if (!url) return { source, enabled: true, rawCount: 0, items: [], warnings: [], error: "No URL configured" }
+  const started = Date.now()
   try {
     const response = await fetch(url, {
       method: "POST",
@@ -86,8 +113,10 @@ async function fetchCafe(url: string | undefined): Promise<FetchResult> {
     const json = await response.json() as unknown
     const raw = Array.isArray(json) ? json : Array.isArray((json as { value?: unknown })?.value) ? (json as { value: unknown[] }).value : []
     const items = raw.map(normalizeCafe).filter(Boolean) as RegistryItem[]
+    debugLogData("Registry source fetched", { source, rawCount: raw.length, normalizedCount: items.length, durationMs: Date.now() - started })
     return { source, enabled: true, rawCount: raw.length, items, warnings: raw.length && !items.length ? ["No cafe entries normalized."] : [] }
   } catch (error) {
+    debugLogData("Registry source failed", { source, durationMs: Date.now() - started, error: error instanceof Error ? error.message : String(error) })
     return { source, enabled: true, rawCount: 0, items: [], warnings: [], error: error instanceof Error ? error.message : String(error) }
   }
 }
@@ -95,14 +124,17 @@ async function fetchCafe(url: string | undefined): Promise<FetchResult> {
 async function fetchAwesome(url: string | undefined): Promise<FetchResult> {
   const source = "awesome-opencode" as const
   if (!url) return { source, enabled: true, rawCount: 0, items: [], warnings: [], error: "No URL configured" }
+  const started = Date.now()
   try {
     const response = await fetch(url)
     if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
     const json = await response.json() as unknown
     const list = Array.isArray(json) ? json : Array.isArray((json as { items?: unknown })?.items) ? (json as { items: unknown[] }).items : flattenRegistry(json)
     const items = list.map(normalizeAwesome).filter(Boolean) as RegistryItem[]
+    debugLogData("Registry source fetched", { source, rawCount: list.length, normalizedCount: items.length, durationMs: Date.now() - started })
     return { source, enabled: true, rawCount: list.length, items, warnings: list.length && !items.length ? ["No awesome-opencode entries normalized. Check registry field names."] : [] }
   } catch (error) {
+    debugLogData("Registry source failed", { source, durationMs: Date.now() - started, error: error instanceof Error ? error.message : String(error) })
     return { source, enabled: true, rawCount: 0, items: [], warnings: [], error: error instanceof Error ? error.message : String(error) }
   }
 }
@@ -110,14 +142,17 @@ async function fetchAwesome(url: string | undefined): Promise<FetchResult> {
 async function fetchDocs(url: string | undefined): Promise<FetchResult> {
   const source = "opencode-docs" as const
   if (!url) return { source, enabled: true, rawCount: 0, items: [], warnings: [], error: "No URL configured" }
+  const started = Date.now()
   try {
     const response = await fetch(url)
     if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
     const markdown = await response.text()
     const rows = docsRows(markdown)
     const items = parseDocs(markdown)
+    debugLogData("Registry source fetched", { source, rawCount: rows.length, normalizedCount: items.length, durationMs: Date.now() - started })
     return { source, enabled: true, rawCount: rows.length, items, warnings: rows.length && !items.length ? ["No docs ecosystem rows normalized."] : [] }
   } catch (error) {
+    debugLogData("Registry source failed", { source, durationMs: Date.now() - started, error: error instanceof Error ? error.message : String(error) })
     return { source, enabled: true, rawCount: 0, items: [], warnings: [], error: error instanceof Error ? error.message : String(error) }
   }
 }
