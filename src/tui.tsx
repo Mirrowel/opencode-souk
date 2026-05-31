@@ -1702,7 +1702,7 @@ function MenuDialog<Value>(props: { api: TuiPluginApi; title: string; options: W
   return (
     <box flexDirection="column" width="100%" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1}>
       <box flexDirection="row" justifyContent="space-between" width="100%" marginBottom={1}>
-        <text fg={theme().text}><b>{props.title}</b></text>
+        <text fg={theme().accent}><b>{props.title}</b></text>
         <box onMouseUp={() => props.onDone(undefined)}><KeyHints api={props.api} hints={[{ key: "esc", label: "back" }]} /></box>
       </box>
       <box marginBottom={1}>
@@ -1714,7 +1714,7 @@ function MenuDialog<Value>(props: { api: TuiPluginApi; title: string; options: W
             const active = createMemo(() => selected() === index())
             const fg = createMemo(() => active() ? theme().background : option.danger ? theme().error : option.color ?? theme().text)
             const descFg = createMemo(() => active() ? theme().background : theme().textMuted)
-            return <box flexDirection="row" width="100%" gap={1} paddingLeft={1} paddingRight={1} backgroundColor={active() ? theme().primary : theme().backgroundPanel} onMouseOver={() => setSelected(index())} onMouseUp={() => { if (!option.disabled) props.onDone({ action: "select", value: option.value }) }}>
+            return <box flexDirection="row" width="100%" gap={1} paddingLeft={1} paddingRight={1} backgroundColor={active() ? theme().primary : theme().backgroundPanel} onMouseUp={() => { if (!option.disabled) props.onDone({ action: "select", value: option.value }) }}>
               <text width={titleWidth()} flexShrink={0} fg={fg()} wrapMode="none" overflow="hidden"><b>{option.title}</b></text>
               <text flexGrow={1} fg={descFg()} wrapMode="none" overflow="hidden">{option.description ?? ""}</text>
             </box>
@@ -1791,6 +1791,33 @@ function showInfo(api: TuiPluginApi, props: { title: string; message: string }):
   })
 }
 
+function infoLineTone(line: string): "heading" | "warning" | "positive" | "body" {
+  const trimmed = line.trim()
+  if (!trimmed) return "body"
+  if (isInfoHeadingLine(line)) return "heading"
+
+  // Keep long explanatory paragraphs neutral. Color only explicit status/warning lines.
+  if (/^(?:warning|warnings|risk|risks|security risks|failed|failure|error|conflict|blocked|denied|protected|required|restart required)\b/i.test(trimmed)) return "warning"
+  if (/^The souk can make mistakes\./i.test(trimmed)) return "warning"
+  if (/^-\s*(?:warning|risk|failed|error|conflict|blocked|denied|high-risk|not fully verified)\b/i.test(trimmed)) return "warning"
+  if (/^-\s*.*\b(?:high-risk|failed|error|conflict|blocked|denied|refuse|refuses|risky)\b/i.test(trimmed)) return "warning"
+
+  if (/^(?:success|saved|enabled|active|installed)\b/i.test(trimmed)) return "positive"
+  if (/^[A-Za-z][A-Za-z ]+:\s*(?:yes|enabled|active|installed|verified|success|saved)\b/i.test(trimmed)) return "positive"
+  if (/^-\s*.*\b(?:success|saved|enabled|installed)\b/i.test(trimmed)) return "positive"
+
+  return "body"
+}
+
+function isInfoHeadingLine(line: string) {
+  const trimmed = line.trim()
+  if (!trimmed || line.startsWith(" ") || trimmed.startsWith("-")) return false
+  if (trimmed.endsWith(":")) return true
+  if (trimmed.length > 48) return false
+  if (/[.!?]/.test(trimmed)) return false
+  return /^[\p{L}\p{N}][\p{L}\p{N}\s&/+\-'()]*$/u.test(trimmed)
+}
+
 function InfoDialog(props: { api: TuiPluginApi; title: string; message: string; onDone: () => void }) {
   const theme = () => props.api.theme.current
   useWizardDialogSize(props.api)
@@ -1842,12 +1869,12 @@ function InfoDialog(props: { api: TuiPluginApi; title: string; message: string; 
       <scrollbox maxHeight={bodyHeight()} ref={(element: ScrollBoxRenderable) => (scroll = element)}>
         <box flexDirection="column" gap={0}>
           <For each={lines()}>{(line) => {
-            const heading = line.length > 0 && !line.startsWith(" ") && (line.endsWith(":") || /^[A-Z][A-Za-z ]+$/.test(line))
-            const warning = /restart|required|red|warning|risk|mistakes|conflict|refuses|failed|error/i.test(line)
-            const positive = /hot reload|yes|saved|enabled|verified|installed|success/i.test(line)
+            const tone = infoLineTone(line)
+            const heading = tone === "heading"
+            const fg = tone === "warning" ? theme().error : tone === "positive" ? theme().success : tone === "heading" ? theme().accent : theme().textMuted
             return line.length === 0
               ? <text> </text>
-              : <text fg={warning ? theme().error : positive ? theme().success : heading ? theme().accent : theme().textMuted} wrapMode="word">{heading ? <b>{line}</b> : line}</text>
+              : <text fg={fg} wrapMode="word">{heading ? <b>{line}</b> : line}</text>
           }}</For>
         </box>
       </scrollbox>
