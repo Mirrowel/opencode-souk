@@ -573,9 +573,9 @@ function SoukDialog(props: { api: TuiPluginApi; initialState: BrowserState; onDo
     props.onDone({ action: "inspect", state: snapshot(), item })
   }
   const install = () => {
-    const chosen = selectedItems(items(), selected(), current())
+    const chosen = selectedItems(items(), selected())
     if (!chosen.length) {
-      api.ui.toast({ variant: "warning", message: "Select at least one item, or place the cursor on one item." })
+      api.ui.toast({ variant: "warning", message: "Select at least one item with Enter before installing." })
       return
     }
     props.onDone({ action: "install", state: snapshot(), items: chosen })
@@ -955,9 +955,9 @@ async function askScope(api: TuiPluginApi): Promise<ScopeChoice | undefined> {
   return { kind: "project", path }
 }
 
-function selectedItems(items: SoukItem[], selected: Set<string>, current: SoukItem | undefined) {
+function selectedItems(items: SoukItem[], selected: Set<string>) {
   const chosen = items.filter((item) => selected.has(item.id))
-  return chosen.length ? chosen : current ? [current] : []
+  return chosen
 }
 
 function itemInfo(item: SoukItem, config: SidecarConfig) {

@@ -5,6 +5,14 @@
   "description": "OpenCode Souk: a TUI marketplace and Forge for plugins, MCPs, agents, commands, themes, and extensions",
   "license": "MIT",
   "author": "Mirrowel",
+  "homepage": "https://github.com/Mirrowel/opencode-souk#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Mirrowel/opencode-souk.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Mirrowel/opencode-souk/issues"
+  },
   "main": "dist/server.js",
   "types": "dist/server.d.ts",
   "exports": {
@@ -50,11 +58,15 @@
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "build": "npm run clean && tsc --outDir dist --declaration",
+    "commit:check": "npm run ci",
+    "hooks:install": "node scripts/install-git-hooks.mjs",
+    "release:intent": "node scripts/set-release-intent.mjs",
+    "release:intent:check": "node scripts/check-release-intent.mjs",
     "typecheck": "tsc --noEmit",
     "verify:registry:live": "npm run build && node scripts/verify-registry-live.mjs",
     "verify:install-plans": "npm run build && node scripts/verify-install-plans.mjs",
     "pack:dry-run": "npm pack --dry-run",
-    "ci": "npm run typecheck && npm run build && npm pack --dry-run",
+    "ci": "npm run release:intent:check && npm run typecheck && npm run build && npm pack --dry-run",
     "prepublishOnly": "npm run typecheck && npm run build"
   },
   "dependencies": {
