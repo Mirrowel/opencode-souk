@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import type { TuiPlugin, TuiPluginApi, TuiDialogSelectOption } from "@opencode-ai/plugin/tui"
+import type { TuiPlugin, TuiPluginApi, TuiDialogSelectOption, TuiPromptRef, TuiSlotProps } from "@opencode-ai/plugin/tui"
 import type { ScrollBoxRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
@@ -63,6 +63,8 @@ type BackupListItem =
   | { kind: "full"; id: string; title: string; description: string; entry: FullBackupEntry }
 
 const INTERNAL_PLUGIN_MANAGER = "internal:plugin-manager"
+const KAF_PLAN = "kāf-plan"
+const KAF_ACTION = "kāf-action"
 const MODE = "souk.dialog"
 const UI_SIZE_KV = "opencode-souk.ui-width"
 const UI_HEIGHT_KV = "opencode-souk.ui-height"
@@ -1907,6 +1909,153 @@ function registerCommands(api: TuiPluginApi) {
   } as any)
 }
 
+function registerForgePromptSlot(api: TuiPluginApi) {
+  api.slots.register({
+    order: 1000,
+    slots: {
+      session_prompt: (_ctx, props: TuiSlotProps<"session_prompt">) => {
+        if (!isSoukForgeSession(api, props.session_id)) {
+          return api.ui.Prompt({
+            sessionID: props.session_id,
+            visible: props.visible,
+            disabled: props.disabled,
+            onSubmit: props.on_submit,
+            ref: props.ref,
+            right: api.ui.Slot({ name: "session_prompt_right", session_id: props.session_id }),
+          })
+        }
+        return <KafForgePrompt api={api} props={props} />
+      },
+    },
+  })
+}
+
+function isSoukForgeSession(api: TuiPluginApi, sessionID: string) {
+  const session = api.state.session.get(sessionID)
+  if (!session) return false
+  if (session.title.startsWith("Souk Forge:")) return true
+  if (session.agent === KAF_PLAN || session.agent === KAF_ACTION) return true
+  return api.state.session.messages(sessionID).some((message) => message.agent === KAF_PLAN || message.agent === KAF_ACTION)
+}
+
+function currentKafAgent(api: TuiPluginApi, sessionID: string) {
+  const session = api.state.session.get(sessionID)
+  if (session?.agent === KAF_ACTION) return KAF_ACTION
+  if (session?.agent === KAF_PLAN) return KAF_PLAN
+  const message = [...api.state.session.messages(sessionID)].reverse().find((item) => item.agent === KAF_PLAN || item.agent === KAF_ACTION)
+  return message?.agent === KAF_ACTION ? KAF_ACTION : KAF_PLAN
+}
+
+function KafForgePrompt(props: { api: TuiPluginApi; props: TuiSlotProps<"session_prompt"> }) {
+  const [value, setValue] = createSignal("")
+  const [submitting, setSubmitting] = createSignal(false)
+  const theme = () => props.api.theme.current
+  let input: { plainText?: string; focused?: boolean; setText?: (value: string) => void; clear?: () => void; focus?: () => void; blur?: () => void; isDestroyed?: boolean } | undefined
+  const mode = createMemo(() => currentKafAgent(props.api, props.props.session_id))
+  const modeLabel = createMemo(() => mode() === KAF_ACTION ? "Kāf-Action" : "Kāf-Plan")
+  const modelLabel = createMemo(() => {
+    const session = props.api.state.session.get(props.props.session_id)
+    const model = session?.model
+    if (!model) return "Kāf model"
+    return `${model.providerID}/${model.id}${model.variant && model.variant !== "default" ? `/${model.variant}` : ""}`
+  })
+  const disabled = createMemo(() => props.props.disabled || submitting() || props.api.state.session.status(props.props.session_id)?.type === "busy")
+
+  const ref: TuiPromptRef = {
+    get focused() {
+      return Boolean(input?.focused)
+    },
+    get current() {
+      return { input: value(), parts: [] }
+    },
+    set(prompt) {
+      setValue(prompt.input)
+      input?.setText?.(prompt.input)
+    },
+    reset() {
+      setValue("")
+      input?.clear?.()
+    },
+    blur() {
+      input?.blur?.()
+    },
+    focus() {
+      input?.focus?.()
+    },
+    submit() {
+      void submit()
+    },
+  }
+
+  createEffect(() => {
+    props.props.ref?.(ref)
+    onCleanup(() => props.props.ref?.(undefined))
+  })
+
+  async function submit() {
+    if (disabled()) return
+    const text = (input?.plainText ?? value()).trim()
+    if (!text) return
+    setSubmitting(true)
+    try {
+      const client = props.api.client as unknown as { session?: { promptAsync?: (input: unknown) => Promise<{ error?: unknown }>; prompt?: (input: unknown) => Promise<{ error?: unknown }> } }
+      const payload = {
+        sessionID: props.props.session_id,
+        agent: mode(),
+        parts: [{ type: "text", text }],
+      }
+      const result = client.session?.promptAsync ? await client.session.promptAsync(payload) : await client.session?.prompt?.(payload)
+      if (result?.error) throw result.error
+      setValue("")
+      input?.clear?.()
+      props.props.on_submit?.()
+    } catch (error) {
+      props.api.ui.toast({ variant: "error", message: error instanceof Error ? error.message : "Failed to submit Kāf prompt." })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <Show when={props.props.visible !== false}>
+      <box flexDirection="column" width="100%">
+        <box
+          width="100%"
+          border={["left"]}
+          borderColor={mode() === KAF_ACTION ? theme().warning : theme().accent}
+          backgroundColor={theme().backgroundElement}
+          paddingLeft={2}
+          paddingRight={2}
+          paddingTop={1}
+        >
+          <textarea
+            ref={(element) => (input = element as typeof input)}
+            width="100%"
+            placeholder={mode() === KAF_ACTION ? "Reply to Kāf action mode..." : "Reply to Kāf plan mode..."}
+            placeholderColor={theme().textMuted}
+            textColor={disabled() ? theme().textMuted : theme().text}
+            focusedTextColor={disabled() ? theme().textMuted : theme().text}
+            minHeight={1}
+            maxHeight={6}
+            onContentChange={() => setValue(input?.plainText ?? "")}
+            onSubmit={() => void submit()}
+            onKeyDown={(event: { preventDefault(): void }) => {
+              if (disabled()) event.preventDefault()
+            }}
+          />
+        </box>
+        <box flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2} paddingTop={0}>
+          <box flexDirection="row" gap={1}>
+            <text fg={mode() === KAF_ACTION ? theme().warning : theme().accent}><b>{modeLabel()}</b></text>
+            <text fg={theme().textMuted}>· {modelLabel()}</text>
+          </box>
+          <text fg={theme().textMuted}>mode locked by Souk Forge</text>
+        </box>
+      </box>
+    </Show>
+  )
+}
+
 const tui: TuiPlugin = async (api) => {
   const replaced = await api.plugins.deactivate(INTERNAL_PLUGIN_MANAGER).catch(() => false)
   if (!replaced) {
@@ -1915,6 +2064,7 @@ const tui: TuiPlugin = async (api) => {
       message: "Souk could not deactivate the built-in plugin manager. If vanilla Plugins still opens, disable internal:plugin-manager in tui.jsonc.",
     })
   }
+  registerForgePromptSlot(api)
   const unregister = registerCommands(api)
   api.lifecycle.onDispose(() => unregister())
 }

@@ -33,7 +33,7 @@ In plan mode:
 - Use `souk_native_preview` to preview deterministic native writes/actions.
 - If native preview is unsupported, partial, suspicious, or likely to install the wrong thing, plan a manual install instead.
 - Do not write files, patch config, run install commands, or mutate state.
-- When the plan is concrete, call `souk_request_action` with security risks and planned actions.
+- When the plan is concrete, call `souk_request_action` with security risks and planned actions. This tool is the only allowed path from plan mode to action mode.
 
 In action mode:
 
@@ -41,6 +41,7 @@ In action mode:
 - For manual installs, create backups first, then perform only the approved writes/commands.
 - Execute only the approved plan.
 - Stop and ask again if scope, files, commands, permissions, or risks change.
+- Use `question` for clarifications only(If available). If the answer changes the approved plan, stop and call `souk_request_action` again before acting.
 - Do not silently expand from one item to more items.
 
 ## Mandatory Security Analysis

@@ -12,6 +12,9 @@ const ACTION_TOOL = "souk_request_action"
 const REGISTRY_SEARCH_TOOL = "souk_registry_search"
 const NATIVE_PREVIEW_TOOL = "souk_native_preview"
 const NATIVE_INSTALL_TOOL = "souk_native_install"
+const ACTION_APPROVAL_TTL_MS = 6 * 60 * 60 * 1000
+
+const approvedActionSessions = new Map<string, { plan: string; risks: string[]; actions: string[]; approvedAt: number }>()
 
 const plugin: Plugin = async ({ client }) => {
   return {
@@ -78,10 +81,11 @@ const plugin: Plugin = async ({ client }) => {
             }
           }
 
+          approvedActionSessions.set(context.sessionID, { plan: args.plan, risks, actions, approvedAt: Date.now() })
           queueActionContinuation(client, context.sessionID, args.plan, risks, actions)
           return {
             title: "Kāf action approved",
-            output: "The user approved action mode. A same-session Kāf action continuation has been queued. Execute only the approved plan and keep asking before risky writes.",
+            output: "The user approved action mode. A same-session Kāf action continuation will switch this Forge session to Kāf action mode when the current turn is idle. Execute only the approved plan and keep asking before risky writes.",
           }
         },
       }),
@@ -128,6 +132,12 @@ const plugin: Plugin = async ({ client }) => {
             return {
               title: "Souk native install denied",
               output: "souk_native_install is only available to Kāf action mode after the user approves souk_request_action. In plan mode, use souk_native_preview instead.",
+            }
+          }
+          if (!hasActionApproval(context.sessionID)) {
+            return {
+              title: "Souk native install denied",
+              output: "This Forge session has not been approved by souk_request_action. Return to Kāf plan mode and ask for action approval before installing.",
             }
           }
           const loaded = loadSidecarSafe()
@@ -223,6 +233,7 @@ function installKafAgents(config: Config) {
     "Always load and use the customize-opencode and souk-installer skills before planning or installing.",
     "Security analysis is mandatory before any install or config change.",
     "The souk can make mistakes. Souk is a map, not an oracle. Be explicit about uncertainty and ask before risky writes.",
+    "You may use the built-in question tool for clarification, but question answers never switch modes. Only souk_request_action may request plan-to-action transition.",
   ].join("\n")
   const cfg = config as Config & { agent?: Record<string, Record<string, unknown>> }
   cfg.agent = cfg.agent ?? {}
@@ -240,12 +251,13 @@ function installKafAgents(config: Config) {
       edit: "deny",
       bash: "deny",
       skill: "allow",
+      question: "allow",
       read: "allow",
       grep: "allow",
       glob: "allow",
       webfetch: "allow",
       websearch: "allow",
-      [ACTION_TOOL]: "allow",
+      [ACTION_TOOL]: "ask",
       [REGISTRY_SEARCH_TOOL]: "allow",
       [NATIVE_PREVIEW_TOOL]: "allow",
       [NATIVE_INSTALL_TOOL]: "deny",
@@ -265,6 +277,7 @@ function installKafAgents(config: Config) {
       edit: "ask",
       bash: "ask",
       skill: "allow",
+      question: "allow",
       read: "allow",
       grep: "allow",
       glob: "allow",
@@ -290,7 +303,7 @@ function installToolPermissions(config: Config) {
 }
 
 function queueActionContinuation(client: unknown, sessionID: string, plan: string, risks: string[], actions: string[]) {
-  const api = client as { session?: { promptAsync?: (input: unknown) => Promise<unknown>; prompt?: (input: unknown) => Promise<unknown> } }
+  const api = client as { session?: { status?: (input?: unknown) => Promise<{ data?: Record<string, { type?: string }> }>; promptAsync?: (input: unknown) => Promise<unknown>; prompt?: (input: unknown) => Promise<unknown> } }
   const prompt = [
     "User approved Kāf action mode for this Souk Forge session.",
     "Execute only the approved plan below. Do not expand scope without asking.",
@@ -304,10 +317,35 @@ function queueActionContinuation(client: unknown, sessionID: string, plan: strin
     "Planned actions:",
     ...actions.map((action) => `- ${action}`),
   ].join("\n")
-  setTimeout(() => {
-    const payload = { sessionID, agent: KAF_ACTION, parts: [{ type: "text", text: prompt }] }
-    void (api.session?.promptAsync?.(payload) ?? api.session?.prompt?.(payload))?.catch(() => undefined)
-  }, 0)
+  void waitForIdleThenPrompt(api, sessionID, prompt).catch((error) => {
+    debugLog("Kāf action continuation failed", error instanceof Error ? error.message : String(error), true)
+  })
+}
+
+async function waitForIdleThenPrompt(api: { session?: { status?: (input?: unknown) => Promise<{ data?: Record<string, { type?: string }> }>; promptAsync?: (input: unknown) => Promise<unknown>; prompt?: (input: unknown) => Promise<unknown> } }, sessionID: string, prompt: string) {
+  for (let attempt = 0; attempt < 120; attempt++) {
+    const status = await api.session?.status?.().catch(() => undefined)
+    const current = status?.data?.[sessionID]
+    if (!current || current.type === "idle") {
+      const payload = { sessionID, agent: KAF_ACTION, parts: [{ type: "text", text: prompt }] }
+      await (api.session?.promptAsync?.(payload) ?? api.session?.prompt?.(payload))
+      return
+    }
+    await sleep(500)
+  }
+  debugLog("Kāf action continuation failed", `Session ${sessionID} did not become idle before timeout.`, true)
+}
+
+function hasActionApproval(sessionID: string) {
+  const approval = approvedActionSessions.get(sessionID)
+  if (!approval) return false
+  if (Date.now() - approval.approvedAt <= ACTION_APPROVAL_TTL_MS) return true
+  approvedActionSessions.delete(sessionID)
+  return false
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 export default plugin
