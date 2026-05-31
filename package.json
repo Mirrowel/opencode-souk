@@ -51,6 +51,8 @@
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "build": "npm run clean && tsc --outDir dist --declaration",
     "typecheck": "tsc --noEmit",
+    "verify:registry:live": "npm run build && node scripts/verify-registry-live.mjs",
+    "verify:install-plans": "npm run build && node scripts/verify-install-plans.mjs",
     "pack:dry-run": "npm pack --dry-run",
     "ci": "npm run typecheck && npm run build && npm pack --dry-run",
     "prepublishOnly": "npm run typecheck && npm run build"

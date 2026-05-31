@@ -59,7 +59,7 @@
     },
     "opencode_docs": {
       "enabled": true,
-      "url": "https://raw.githubusercontent.com/sst/opencode/dev/packages/web/src/content/docs/ecosystem.mdx"
+      "url": "https://raw.githubusercontent.com/anomalyco/opencode/dev/packages/web/src/content/docs/ecosystem.mdx"
     }
   },
 

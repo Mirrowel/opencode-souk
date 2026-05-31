@@ -31,9 +31,26 @@ export type PersonalityPreset = (typeof PERSONALITY_PRESETS)[number]
 export const InstallHint = z.object({
   type: z.enum(["plugin", "mcp", "agent", "command", "theme", "skill"]).optional(),
   spec: z.string().optional(),
+  specs: z.array(z.string()).optional(),
   name: z.string().optional(),
   config: z.record(z.string(), z.unknown()).optional(),
   reason: z.string().optional(),
+  verified: z.boolean().optional(),
+})
+
+export const SourceRef = z.object({
+  source: z.enum(SOURCES),
+  id: z.string().optional(),
+  sourceType: z.string().optional(),
+  name: z.string().optional(),
+  description: z.string().optional(),
+  repoUrl: z.string().optional(),
+  homepageUrl: z.string().optional(),
+  kind: z.enum(ITEM_KINDS).optional(),
+  confidence: z.enum(CONFIDENCE).optional(),
+  install: InstallHint.optional(),
+  installationMarkdown: z.string().optional(),
+  updatedAt: z.string().optional(),
 })
 
 export const RegistryItem = z.object({
@@ -47,6 +64,10 @@ export const RegistryItem = z.object({
   repoUrl: z.string().optional(),
   homepageUrl: z.string().optional(),
   tags: z.array(z.string()).default([]),
+  aliases: z.array(z.string()).default([]),
+  alternateKinds: z.array(z.enum(ITEM_KINDS)).default([]),
+  sources: z.array(SourceRef).default([]),
+  primarySource: z.enum(SOURCES).optional(),
   installationMarkdown: z.string().optional(),
   install: InstallHint.optional(),
   warnings: z.array(z.string()).default([]),
@@ -105,11 +126,11 @@ export const SidecarConfig = z.object({
   sources: z.object({
     opencode_cafe: SourceSettings.default({ enabled: true, url: "https://curious-quail-727.convex.cloud/api/query" }),
     awesome_opencode: SourceSettings.default({ enabled: true, url: "https://raw.githubusercontent.com/awesome-opencode/awesome-opencode/main/dist/registry.json" }),
-    opencode_docs: SourceSettings.default({ enabled: true, url: "https://raw.githubusercontent.com/sst/opencode/dev/packages/web/src/content/docs/ecosystem.mdx" }),
+    opencode_docs: SourceSettings.default({ enabled: true, url: "https://raw.githubusercontent.com/anomalyco/opencode/dev/packages/web/src/content/docs/ecosystem.mdx" }),
   }).default({
     opencode_cafe: { enabled: true, url: "https://curious-quail-727.convex.cloud/api/query" },
     awesome_opencode: { enabled: true, url: "https://raw.githubusercontent.com/awesome-opencode/awesome-opencode/main/dist/registry.json" },
-    opencode_docs: { enabled: true, url: "https://raw.githubusercontent.com/sst/opencode/dev/packages/web/src/content/docs/ecosystem.mdx" },
+    opencode_docs: { enabled: true, url: "https://raw.githubusercontent.com/anomalyco/opencode/dev/packages/web/src/content/docs/ecosystem.mdx" },
   }),
   hidden: z.record(z.string(), z.boolean()).default({}),
 })
@@ -151,10 +172,19 @@ export const CacheFile = z.object({
   fetchedAt: z.string().optional(),
   items: z.array(RegistryItem).default([]),
   errors: z.record(z.string(), z.string()).default({}),
+  sourceStatus: z.record(z.string(), z.object({
+    enabled: z.boolean().default(true),
+    status: z.enum(["fetched", "skipped", "failed"]).default("fetched"),
+    rawCount: z.number().int().min(0).default(0),
+    normalizedCount: z.number().int().min(0).default(0),
+    warnings: z.array(z.string()).default([]),
+    error: z.string().optional(),
+  })).default({}),
 })
 
 export type RegistryItem = z.infer<typeof RegistryItem>
 export type InstallHint = z.infer<typeof InstallHint>
+export type SourceRef = z.infer<typeof SourceRef>
 export type SidecarConfig = z.infer<typeof SidecarConfig>
 export type CacheFile = z.infer<typeof CacheFile>
 export type BackupOperation = z.infer<typeof BackupOperation>
@@ -442,6 +472,10 @@ export function diagnoseConfig(config: SidecarConfig, input: { providers?: unkno
   }
   const cache = input.cache ?? loadCache()
   diagnostics.push({ level: "info", message: `Cache has ${cache.items.length} item(s); fetched ${cache.fetchedAt ?? "never"}.` })
+  for (const [source, status] of Object.entries(cache.sourceStatus)) {
+    diagnostics.push({ level: status.error ? "warning" : "info", message: `Source ${source}: ${status.status}, raw ${status.rawCount}, normalized ${status.normalizedCount}${status.error ? `, error: ${status.error}` : ""}.` })
+    for (const warning of status.warnings) diagnostics.push({ level: "warning", message: `Source ${source}: ${warning}` })
+  }
   if (Object.keys(cache.errors).length > 0) diagnostics.push({ level: "warning", message: `Cache has source errors: ${Object.entries(cache.errors).map(([key, value]) => `${key}: ${value}`).join("; ")}` })
   if (cache.fetchedAt) {
     const ageHours = (Date.now() - Date.parse(cache.fetchedAt)) / 3_600_000

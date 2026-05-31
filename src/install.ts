@@ -3,7 +3,7 @@ import { dirname, join, basename, extname } from "node:path"
 import { homedir } from "node:os"
 import type { TuiPluginApi } from "@opencode-ai/plugin/tui"
 import { parse, stringify } from "comment-json"
-import type { ItemKind, RegistryItem, ScopeChoice } from "./config.js"
+import type { ItemKind, RegistryItem, ScopeChoice, SidecarConfig } from "./config.js"
 import { debugLog } from "./config.js"
 
 export type NativePreview = {
@@ -15,6 +15,7 @@ export type NativePreview = {
 export type NativeInstallCallbacks = {
   confirm?: (title: string, message: string) => Promise<boolean>
 }
+type InstallSettings = SidecarConfig["install"]
 
 type JsonRecord = Record<string, unknown>
 type PlannedInstall = {
@@ -22,7 +23,7 @@ type PlannedInstall = {
   supported: boolean
   actions: string[]
   warnings: string[]
-  execute?: (api: TuiPluginApi, callbacks: NativeInstallCallbacks) => Promise<string[]>
+  execute?: (api: Partial<TuiPluginApi>, callbacks: NativeInstallCallbacks) => Promise<string[]>
 }
 
 type RemoteFile = {
@@ -34,8 +35,8 @@ const OPENCODE_SCHEMA = "https://opencode.ai/config.json"
 const TUI_SCHEMA = "https://opencode.ai/tui.json"
 const THEME_SCHEMA = "https://opencode.ai/theme.json"
 
-export async function previewNativeInstall(items: RegistryItem[], scope: ScopeChoice): Promise<NativePreview> {
-  const plans = await Promise.all(items.map((item) => planInstall(item, scope)))
+export async function previewNativeInstall(items: RegistryItem[], scope: ScopeChoice, settings?: InstallSettings): Promise<NativePreview> {
+  const plans = await Promise.all(items.map((item) => planInstall(item, scope, settings)))
   return {
     supported: plans.some((plan) => plan.supported),
     summary: plans.flatMap((plan) => plan.actions.length ? plan.actions : [`${plan.item.name}: no deterministic native action`]).join("\n"),
@@ -43,13 +44,13 @@ export async function previewNativeInstall(items: RegistryItem[], scope: ScopeCh
   }
 }
 
-export async function nativeInstall(api: TuiPluginApi, items: RegistryItem[], scope: ScopeChoice, callbacks: NativeInstallCallbacks = {}) {
+export async function nativeInstall(api: Partial<TuiPluginApi>, items: RegistryItem[], scope: ScopeChoice, callbacks: NativeInstallCallbacks = {}, settings?: InstallSettings) {
   debugLog("Native install start", `${items.length} item(s) -> ${scopeLabel(scope)}`)
   const installed: string[] = []
   const failed: string[] = []
   for (const item of items) {
     try {
-      const plan = await planInstall(item, scope)
+      const plan = await planInstall(item, scope, settings)
       if (!plan.supported || !plan.execute) {
         failed.push(`${item.name}: ${plan.warnings[0] ?? "no deterministic native installer"}`)
         continue
@@ -63,9 +64,9 @@ export async function nativeInstall(api: TuiPluginApi, items: RegistryItem[], sc
   return { installed, failed }
 }
 
-async function planInstall(item: RegistryItem, scope: ScopeChoice): Promise<PlannedInstall> {
+async function planInstall(item: RegistryItem, scope: ScopeChoice, settings?: InstallSettings): Promise<PlannedInstall> {
   if (item.kind === "plugin") return planPluginInstall(item, scope)
-  if (item.kind === "mcp") return planMcpInstall(item, scope)
+  if (item.kind === "mcp") return planMcpInstall(item, scope, settings)
   if (item.kind === "agent") return planAgentInstall(item, scope)
   if (item.kind === "command") return planCommandInstall(item, scope)
   if (item.kind === "theme") return planThemeInstall(item, scope)
@@ -103,20 +104,27 @@ function planPluginInstall(item: RegistryItem, scope: ScopeChoice): PlannedInsta
     actions: [`PLUGIN ${spec} -> ${scopeLabel(scope)} plugin config via OpenCode native installer`],
     warnings: item.warnings,
     execute: async (api) => {
-      const out = await api.plugins.install(spec, { global: scope.kind === "global" })
-      if (!out.ok) throw new Error(out.message)
-      const lines = [`${item.name}: installed plugin ${spec}`]
-      if (out.tui) {
-        const ok = await api.plugins.add(spec)
-        lines.push(ok ? `${item.name}: TUI plugin loaded in this session` : `${item.name}: installed; restart OpenCode if runtime TUI load did not activate`)
+      const pluginApi = (api as Partial<TuiPluginApi>).plugins
+      if (pluginApi?.install) {
+        const out = await pluginApi.install(spec, { global: scope.kind === "global" })
+        if (!out.ok) throw new Error(out.message)
+        const lines = [`${item.name}: installed plugin ${spec}`]
+        if (out.tui) {
+          const ok = await pluginApi.add(spec)
+          lines.push(ok ? `${item.name}: TUI plugin loaded in this session` : `${item.name}: installed; restart OpenCode if runtime TUI load did not activate`)
+        }
+        return lines
       }
-      return lines
+      const target = opencodeConfigPath(scope)
+      patchJsonc(target, OPENCODE_SCHEMA, (doc) => appendPluginSpec(doc, spec))
+      return [`${item.name}: added plugin ${spec} to ${target}. Restart OpenCode for config-time plugin loading.`]
     },
   }
 }
 
-async function planMcpInstall(item: RegistryItem, scope: ScopeChoice): Promise<PlannedInstall> {
+async function planMcpInstall(item: RegistryItem, scope: ScopeChoice, settings?: InstallSettings): Promise<PlannedInstall> {
   const extracted = extractMcpConfig(item)
+  if (extracted.requiresConversionApproval && settings?.allow_claude_mcp_conversion === "never") return unsupported(item, "Claude mcpServers conversion is disabled by Souk config.")
   if (!extracted.config || Object.keys(extracted.config).length === 0) return unsupported(item, "No valid OpenCode MCP config or convertible Claude mcpServers config found.")
   const target = opencodeConfigPath(scope)
   return {
@@ -133,7 +141,7 @@ async function planMcpInstall(item: RegistryItem, scope: ScopeChoice): Promise<P
         const mcp = ensureRecord(doc, "mcp")
         setConfigEntries(mcp, extracted.config, "MCP server")
       })
-      await addRuntimeMcp(api, extracted.config, scope)
+      if (settings?.runtime_mcp_connect !== false) await addRuntimeMcp(api, extracted.config, scope)
       return [`${item.name}: installed ${Object.keys(extracted.config).length} MCP server(s) into ${target}`]
     },
   }
@@ -320,7 +328,7 @@ function candidatePath(path: string, kind: ItemKind) {
   const lower = path.toLowerCase()
   if (kind === "agent") return /(^|\/)(agent|agents)\/.*\.md$/.test(lower)
   if (kind === "command") return /(^|\/)(command|commands)\/.*\.md$/.test(lower)
-  if (kind === "skill") return /(^|\/)(skill|skills)\/.*\/skill\.md$/.test(lower) || /(^|\/)skill\.md$/.test(lower)
+  if (kind === "skill") return /(^|\/)(skill|skills)\/.*$/.test(lower) || /(^|\/)skill\.md$/.test(lower)
   if (kind === "theme") return /(^|\/)themes\/.*\.json$/.test(lower) || /theme.*\.json$/.test(lower)
   return false
 }
@@ -328,7 +336,7 @@ function candidatePath(path: string, kind: ItemKind) {
 function narrowCandidates(paths: string[], requestedPath: string | undefined, kind: ItemKind) {
   const scoped = requestedPath ? paths.filter((path) => path === requestedPath || path.startsWith(`${requestedPath.replace(/\/$/, "")}/`)) : paths
   const source = scoped.length ? scoped : paths
-  if (kind === "skill") return source
+  if (kind === "skill") return source.slice(0, 100)
   return source.slice(0, 25)
 }
 
@@ -438,7 +446,16 @@ function setConfigEntries(target: JsonRecord, entries: Record<string, unknown>, 
   }
 }
 
-async function addRuntimeMcp(api: TuiPluginApi, configs: Record<string, JsonRecord>, scope: ScopeChoice) {
+function appendPluginSpec(doc: JsonRecord, spec: string) {
+  const plugin = doc.plugin
+  if (plugin !== undefined && !Array.isArray(plugin)) throw new Error("opencode config plugin field exists but is not an array. Refusing to overwrite.")
+  const list = Array.isArray(plugin) ? plugin : []
+  const exists = list.some((entry) => Array.isArray(entry) ? entry[0] === spec : entry === spec)
+  if (!exists) list.push(spec)
+  doc.plugin = list
+}
+
+async function addRuntimeMcp(api: Partial<TuiPluginApi>, configs: Record<string, JsonRecord>, scope: ScopeChoice) {
   const client = api.client as unknown as { mcp?: { add?: (input: unknown) => Promise<unknown>; connect?: (input: unknown) => Promise<unknown> } }
   if (!client.mcp?.add) return
   for (const [name, config] of Object.entries(configs)) {

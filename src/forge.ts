@@ -76,6 +76,9 @@ function planPermission() {
     { permission: "webfetch", pattern: "*", action: "allow" },
     { permission: "websearch", pattern: "*", action: "allow" },
     { permission: "souk_request_action", pattern: "*", action: "allow" },
+    { permission: "souk_registry_search", pattern: "*", action: "allow" },
+    { permission: "souk_native_preview", pattern: "*", action: "allow" },
+    { permission: "souk_native_install", pattern: "*", action: "deny" },
   ]
 }
 

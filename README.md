@@ -2,11 +2,13 @@
 
 `@mirrowel/opencode-souk` replaces OpenCode's built-in plugin manager with a TUI marketplace for extensions.
 
-Souk can browse community sources, show installed plugins, select multiple items, preview native installs, and optionally open an experimental Kāf Forge session for LLM-assisted installation.
+Souk can browse deduped community sources, show installed plugins separately, select multiple marketplace items, preview native installs, and optionally open an experimental Kāf Forge session for LLM-assisted installation.
 
 ## Current Status
 
 Initial implementation. See `IMPLEMENTATION_PLAN.md` for the product and engineering plan.
+
+The marketplace fetches three sources by default: opencode.cafe, awesome-opencode, and the OpenCode ecosystem docs. Deduped combo items preserve all source records and choose the richest source for display.
 
 Native installers currently support:
 
@@ -63,9 +65,24 @@ No `plugin_enabled` entry should be needed in normal use. Souk deactivates `inte
 
 - `Enter`: select/unselect item.
 - `Space`: install selected items.
+- `/`: search marketplace items.
 - `i`: inspect item details and security appraisal.
 - `r`: refresh sources.
+- `Shift+Up/Down` or `Ctrl+Up/Down`: jump kind groups.
+- `Shift+Left/Right`: jump tag groups.
 - `Esc`: close/back.
+
+Installed plugins are managed from the separate `Installed plugins` view. There, `Enter` toggles the highlighted plugin active/inactive; no batch install or Forge flow is available.
+
+## Verification
+
+```powershell
+npm run verify:registry:live
+npm run verify:install-plans
+npm run ci
+```
+
+The live registry check verifies source counts, parsing, classification, dedupe provenance, and the integrated `loadRegistry()` path. The install-plan check uses a temporary OpenCode config directory and verifies plugin, MCP, Claude MCP conversion, agent, command, skill, and theme plans.
 
 ## Safety
 

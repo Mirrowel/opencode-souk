@@ -44,13 +44,14 @@ type UI = TuiPluginApi["ui"]
 type WizardSelectOption<Value = unknown> = TuiDialogSelectOption<Value> & { color?: DisplayColor; danger?: boolean; help?: string }
 type MenuChoice<Value> = { action: "select" | "inspect"; value: Value }
 type HeightSliderChoice = { action: "save" | "custom"; value: number }
-type BrowserState = { config: SidecarConfig; cache: CacheFile; cursor: number; selected: Set<string> }
+type BrowserState = { config: SidecarConfig; cache: CacheFile; cursor: number; selected: Set<string>; search: string }
 type BrowserAction =
   | { action: "back"; state: BrowserState }
   | { action: "inspect"; state: BrowserState; item: SoukItem }
   | { action: "install"; state: BrowserState; items: SoukItem[] }
   | { action: "settings"; state: BrowserState }
   | { action: "refresh"; state: BrowserState }
+  | { action: "search"; state: BrowserState }
 type InstalledPluginsState = { cursor: number }
 type InstalledPluginsAction =
   | { action: "back"; state: InstalledPluginsState }
@@ -253,6 +254,10 @@ function installedItems(api: TuiPluginApi): SoukItem[] {
       name: plugin.id,
       description: plugin.source === "internal" ? "Built-in TUI plugin" : plugin.spec,
       tags: [plugin.source, plugin.active ? "active" : "inactive", plugin.enabled ? "enabled" : "disabled"],
+      aliases: [],
+      alternateKinds: [],
+      sources: [],
+      primarySource: "installed" as const,
       warnings: plugin.id === INTERNAL_PLUGIN_MANAGER ? ["Souk replaces this built-in manager."] : plugin.id === "opencode-souk" ? ["This is the running Souk plugin."] : [],
       installed: { id: plugin.id, active: plugin.active, enabled: plugin.enabled, spec: plugin.spec },
     }))
@@ -262,6 +267,31 @@ function installedItems(api: TuiPluginApi): SoukItem[] {
 function marketplaceItems(cache: CacheFile): SoukItem[] {
   return cache.items
     .sort((a, b) => confidenceRank(a.confidence) - confidenceRank(b.confidence) || a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name))
+}
+
+function visibleMarketplaceItems(cache: CacheFile, config: SidecarConfig, query: string): SoukItem[] {
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
+  return marketplaceItems(cache).filter((item) => {
+    if (config.hidden[item.id]) return false
+    if (!terms.length) return true
+    const haystack = [
+      item.name,
+      item.description,
+      item.kind,
+      item.confidence,
+      item.source,
+      item.sourceType,
+      item.repoUrl,
+      item.homepageUrl,
+      item.install?.spec,
+      ...(item.install?.specs ?? []),
+      ...item.tags,
+      ...item.aliases,
+      ...item.alternateKinds,
+      ...item.sources.flatMap((source) => [source.source, source.sourceType, source.name, source.description, source.repoUrl, source.kind, source.confidence]),
+    ].filter(Boolean).join(" ").toLowerCase()
+    return terms.every((term) => haystack.includes(term))
+  })
 }
 
 async function openSouk(api: TuiPluginApi, force = false) {
@@ -344,10 +374,10 @@ function mainMenuHelp(action: "browse" | "installed" | "refresh" | "forge" | "di
     "",
     "Controls",
     "Enter toggles selection. Space opens the install menu for selected items, or for the highlighted item when nothing is selected.",
-    "i opens the highlighted item's appraisal without leaving the browser. s opens Kāf settings and returns to the browser. r refreshes sources and returns to the browser. Esc returns to this main menu.",
+    "/ opens marketplace search. i opens the highlighted item's appraisal without leaving the browser. s opens Kāf settings and returns to the browser. r refreshes sources and returns to the browser. Shift+Up/Down or Ctrl+Up/Down jumps kind groups. Shift+Left/Right jumps tag groups. Esc returns to this main menu.",
     "",
     "Safety",
-    "Item rows show kind, confidence, source-derived name, and a one-line description. Press i before installing anything unfamiliar.",
+    "Item rows show normalized kind, merged confidence, source-derived name, and a one-line description. Press i before installing anything unfamiliar; combo items list every contributing source.",
     common,
   ].join("\n")
   if (action === "installed") return [
@@ -426,7 +456,7 @@ function mainMenuHelp(action: "browse" | "installed" | "refresh" | "forge" | "di
 }
 
 async function browseItems(api: TuiPluginApi, config: SidecarConfig, cache: CacheFile): Promise<{ config: SidecarConfig; cache: CacheFile }> {
-  let state: BrowserState = { config, cache, cursor: 0, selected: new Set() }
+  let state: BrowserState = { config, cache, cursor: 0, selected: new Set(), search: "" }
   while (true) {
     const action = await showBrowserOnce(api, state)
     if (!action) return { config: state.config, cache: state.cache }
@@ -444,10 +474,17 @@ async function browseItems(api: TuiPluginApi, config: SidecarConfig, cache: Cach
       }
       continue
     }
+    if (action.action === "search") {
+      const nextSearch = await showPrompt(api, { title: "Search marketplace", placeholder: "name, kind, tag, source, repo... empty clears", value: state.search })
+      if (nextSearch !== undefined) {
+        state = { ...state, search: nextSearch.trim(), cursor: 0 }
+      }
+      continue
+    }
     if (action.action === "refresh") {
       try {
         const next = await loadRegistry(state.config, { force: true })
-        state = { ...state, cache: next, cursor: Math.min(state.cursor, Math.max(0, marketplaceItems(next).length - 1)) }
+        state = { ...state, cache: next, cursor: Math.min(state.cursor, Math.max(0, visibleMarketplaceItems(next, state.config, state.search).length - 1)) }
         api.ui.toast({ variant: "success", message: `Refreshed ${next.items.length} marketplace item(s).` })
       } catch (error) {
         api.ui.toast({ variant: "error", message: error instanceof Error ? error.message : String(error) })
@@ -482,9 +519,10 @@ function SoukDialog(props: { api: TuiPluginApi; initialState: BrowserState; onDo
   const dimensions = useTerminalDimensions()
   const [config] = createSignal(props.initialState.config)
   const [cache] = createSignal(props.initialState.cache)
+  const [search] = createSignal(props.initialState.search)
   const [selected, setSelected] = createSignal<Set<string>>(new Set(props.initialState.selected))
   const [cursor, setCursor] = createSignal(props.initialState.cursor)
-  const items = createMemo(() => marketplaceItems(cache()))
+  const items = createMemo(() => visibleMarketplaceItems(cache(), config(), search()))
   const current = createMemo(() => items()[Math.min(cursor(), Math.max(0, items().length - 1))])
   const listHeight = createMemo(() => cappedHeight(items().length, wizardMaxRows(api, dimensions().height, 12, 8), 8))
   const nameWidth = createMemo(() => browserDialogSize(api) === "xlarge" ? 36 : browserDialogSize(api) === "large" ? 30 : 22)
@@ -495,12 +533,29 @@ function SoukDialog(props: { api: TuiPluginApi; initialState: BrowserState; onDo
     cache: cache(),
     cursor: Math.min(cursor(), Math.max(0, items().length - 1)),
     selected: new Set(selected()),
+    search: search(),
   })
 
   const move = (delta: number) => setCursor((value) => {
     const next = Math.max(0, Math.min(items().length - 1, value + delta))
     scroll?.scrollTo(Math.max(0, next - 2))
     return next
+  })
+  const jumpBy = (delta: 1 | -1, field: "kind" | "tag") => setCursor((value) => {
+    const list = items()
+    if (!list.length) return 0
+    const currentItem = list[value]
+    const currentValue = field === "kind" ? currentItem?.kind : currentItem?.tags[0]
+    let index = value
+    while (index + delta >= 0 && index + delta < list.length) {
+      index += delta
+      const nextValue = field === "kind" ? list[index]?.kind : list[index]?.tags[0]
+      if (nextValue !== currentValue) {
+        scroll?.scrollTo(Math.max(0, index - 2))
+        return index
+      }
+    }
+    return value
   })
   const toggle = () => {
     const item = current()
@@ -534,6 +589,11 @@ function SoukDialog(props: { api: TuiPluginApi; initialState: BrowserState; onDo
       { name: `${commandPrefix}.toggle`, title: "Select item", run: (ctx: KeyContext) => { blockKey(ctx); toggle() } },
       { name: `${commandPrefix}.install`, title: "Install selected", run: (ctx: KeyContext) => { blockKey(ctx); install() } },
       { name: `${commandPrefix}.inspect`, title: "Inspect item", run: (ctx: KeyContext) => { blockKey(ctx); inspect() } },
+      { name: `${commandPrefix}.search`, title: "Search items", run: (ctx: KeyContext) => { blockKey(ctx); props.onDone({ action: "search", state: snapshot() }) } },
+      { name: `${commandPrefix}.jumpKindUp`, title: "Previous kind", run: (ctx: KeyContext) => { blockKey(ctx); jumpBy(-1, "kind") } },
+      { name: `${commandPrefix}.jumpKindDown`, title: "Next kind", run: (ctx: KeyContext) => { blockKey(ctx); jumpBy(1, "kind") } },
+      { name: `${commandPrefix}.jumpTagUp`, title: "Previous tag", run: (ctx: KeyContext) => { blockKey(ctx); jumpBy(-1, "tag") } },
+      { name: `${commandPrefix}.jumpTagDown`, title: "Next tag", run: (ctx: KeyContext) => { blockKey(ctx); jumpBy(1, "tag") } },
       { name: `${commandPrefix}.refresh`, title: "Refresh sources", run: (ctx: KeyContext) => { blockKey(ctx); props.onDone({ action: "refresh", state: snapshot() }) } },
       { name: `${commandPrefix}.settings`, title: "Forge settings", run: (ctx: KeyContext) => { blockKey(ctx); props.onDone({ action: "settings", state: snapshot() }) } },
       { name: `${commandPrefix}.close`, title: "Back", run: (ctx: KeyContext) => { blockKey(ctx); props.onDone({ action: "back", state: snapshot() }) } },
@@ -547,10 +607,17 @@ function SoukDialog(props: { api: TuiPluginApi; initialState: BrowserState; onDo
       { key: "enter", cmd: `${commandPrefix}.toggle`, desc: "Select item" },
       { key: "space", cmd: `${commandPrefix}.install`, desc: "Install selected" },
       { key: "i", cmd: `${commandPrefix}.inspect`, desc: "Inspect item" },
+      { key: "/", cmd: `${commandPrefix}.search`, desc: "Search items" },
+      { key: "shift+up", cmd: `${commandPrefix}.jumpKindUp`, desc: "Previous kind" },
+      { key: "shift+down", cmd: `${commandPrefix}.jumpKindDown`, desc: "Next kind" },
+      { key: "ctrl+up", cmd: `${commandPrefix}.jumpKindUp`, desc: "Previous kind" },
+      { key: "ctrl+down", cmd: `${commandPrefix}.jumpKindDown`, desc: "Next kind" },
+      { key: "shift+left", cmd: `${commandPrefix}.jumpTagUp`, desc: "Previous tag" },
+      { key: "shift+right", cmd: `${commandPrefix}.jumpTagDown`, desc: "Next tag" },
       { key: "r", cmd: `${commandPrefix}.refresh`, desc: "Refresh sources" },
       { key: "s", cmd: `${commandPrefix}.settings`, desc: "Forge settings" },
       { key: "escape", cmd: `${commandPrefix}.close`, desc: "Back" },
-      ...shieldBindings(`${commandPrefix}.shield`, ["space", "i", "r", "s"]),
+      ...shieldBindings(`${commandPrefix}.shield`, ["space", "i", "r", "s", "/"]),
     ],
   } as any)
   onCleanup(() => {
@@ -562,10 +629,11 @@ function SoukDialog(props: { api: TuiPluginApi; initialState: BrowserState; onDo
     <box flexDirection="column" width="100%" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1}>
       <box flexDirection="row" justifyContent="space-between" width="100%" marginBottom={1}>
         <text fg={theme().accent}><b>OpenCode Souk</b></text>
-        <KeyHints api={api} hints={[{ key: "enter", label: "select" }, { key: "space", label: "install" }, { key: "i", label: "inspect" }, { key: "r", label: "refresh" }, { key: "s", label: "settings" }, { key: "esc", label: "back" }]} />
+        <KeyHints api={api} hints={[{ key: "enter", label: "select" }, { key: "space", label: "install" }, { key: "/", label: "search" }, { key: "i", label: "inspect" }, { key: "r", label: "refresh" }, { key: "s", label: "settings" }, { key: "esc", label: "back" }]} />
       </box>
       <box flexDirection="row" gap={2} marginBottom={1}>
         <text fg={theme().textMuted}>{items().length} item(s)</text>
+        <Show when={search()}><text fg={theme().accent}>search: {search()}</text></Show>
         <text fg={theme().success}>{selected().size} selected</text>
         <text fg={config().forge.enabled ? theme().warning : theme().textMuted}>Forge: {config().forge.enabled ? "enabled" : "disabled"}</text>
       </box>
@@ -606,7 +674,7 @@ function SoukDialog(props: { api: TuiPluginApi; initialState: BrowserState; onDo
         </box>
       </scrollbox>
       <box marginTop={1}>
-        <text fg={theme().textMuted}>A quiet shelf of unusual pieces. Press i before buying what you do not understand.</text>
+        <text fg={theme().textMuted}>A quiet shelf of unusual pieces. / searches. shift+up/down jumps kinds; shift+left/right jumps tags.</text>
       </box>
     </box>
   )
@@ -787,18 +855,18 @@ async function installMenu(api: TuiPluginApi, config: SidecarConfig, items: Souk
   if (!action || action === "cancel") return
   if (action === "scope") return installMenu(api, config, items)
   if (action === "preview") {
-    const preview = await previewNativeInstall(items, scope)
+    const preview = await previewNativeInstall(items, scope, config.install)
     await showInfo(api, { title: "Native Install Preview", message: previewText(preview.summary, preview.warnings) })
     return installMenu(api, config, items)
   }
   if (action === "safe") {
-    const preview = await previewNativeInstall(items, scope)
+    const preview = await previewNativeInstall(items, scope, config.install)
     const ok = await showConfirm(api, {
       title: "Safe install?",
       message: previewText(preview.summary, preview.warnings),
     })
     if (!ok) return
-    const result = await nativeInstall(api, items, scope, { confirm: (title, message) => showConfirm(api, { title, message }) })
+    const result = await nativeInstall(api, items, scope, { confirm: (title, message) => showConfirm(api, { title, message }) }, config.install)
     await showInfo(api, { title: "Native Install Result", message: [...result.installed, ...result.failed].join("\n") || "Nothing changed." })
     return
   }
@@ -900,6 +968,9 @@ function itemInfo(item: SoukItem, config: SidecarConfig) {
     `Kind: ${item.kind}`,
     `ID: ${item.id}`,
     `Source: ${item.source}${item.sourceType ? ` (${item.sourceType})` : ""}`,
+    item.sources.length ? `All sources: ${item.sources.map((source) => `${source.source}${source.sourceType ? `/${source.sourceType}` : ""}`).join(", ")}` : undefined,
+    item.aliases.length ? `Aliases: ${item.aliases.join(", ")}` : undefined,
+    item.alternateKinds.length ? `Alternate kinds: ${item.alternateKinds.join(", ")}` : undefined,
     `Confidence: ${item.confidence}`,
     `Install hint: ${item.install?.spec ?? item.install?.type ?? "none"}`,
     item.installed ? `Installed: ${item.installed.active ? "active" : "inactive"}, ${item.installed.enabled ? "enabled" : "disabled"}` : undefined,
@@ -907,6 +978,15 @@ function itemInfo(item: SoukItem, config: SidecarConfig) {
     item.homepageUrl ? `Home: ${item.homepageUrl}` : undefined,
     item.tags.length ? `Tags: ${item.tags.join(", ")}` : undefined,
     "",
+    item.sources.length ? "Source records:" : undefined,
+    ...item.sources.flatMap((source) => [
+      `- ${source.source}${source.sourceType ? ` (${source.sourceType})` : ""}: ${source.name ?? item.name}`,
+      source.repoUrl ? `  repo: ${source.repoUrl}` : undefined,
+      source.homepageUrl ? `  home: ${source.homepageUrl}` : undefined,
+      source.confidence ? `  confidence: ${source.confidence}${source.kind ? `, kind: ${source.kind}` : ""}` : undefined,
+      source.install?.reason ? `  install: ${source.install.reason}${source.install.spec ? ` (${source.install.spec})` : ""}` : undefined,
+    ].filter((line): line is string => typeof line === "string")),
+    item.sources.length ? "" : undefined,
     "Description",
     singleLine(item.description, "No description."),
     "",
@@ -1511,7 +1591,7 @@ async function showSoukInfo(api: TuiPluginApi) {
       "Press i on menu rows, install actions, scopes, settings, backups, and browser items. Souk should explain what the highlighted thing does, where data comes from, what it may write, and what risks matter.",
       "",
       "Item Browser",
-      "Browse items shows marketplace/cache entries only. Installed plugins are intentionally excluded. Enter toggles selection. Space opens the install menu for selected items, or for the highlighted item when nothing is selected. i opens an item appraisal and returns to the browser. s opens Kāf settings and returns to the browser. r refreshes sources and returns to the browser. Esc returns to the main menu.",
+      "Browse items shows marketplace/cache entries only. Installed plugins are intentionally excluded. Enter toggles selection. Space opens the install menu for selected items, or for the highlighted item when nothing is selected. / searches names, descriptions, tags, kinds, sources, repos, aliases, and install specs. i opens an item appraisal and returns to the browser. s opens Kāf settings and returns to the browser. r refreshes sources and returns to the browser. Shift+Up/Down or Ctrl+Up/Down jumps kind groups. Shift+Left/Right jumps tag groups. Esc returns to the main menu.",
       "",
       "Installed Plugins",
       "Installed plugins is a separate runtime management view. It is table-shaped like the item browser, but has no batch selection, install menu, Forge, preview, or scope prompt. Enter toggles the highlighted plugin on or off through OpenCode's plugin activate/deactivate API. i opens plugin details. r refreshes the plugin list. Esc returns to the main menu.",
@@ -1536,7 +1616,8 @@ async function showSoukInfo(api: TuiPluginApi) {
       "",
       "Sources And Cache",
       `Cache file: ${defaultCachePath()}`,
-      "Souk can read opencode.cafe, awesome-opencode, and OpenCode ecosystem docs when configured. It fetches when cache is empty or when you explicitly refresh. Refreshing sources does not install anything.",
+      "Souk can read opencode.cafe, awesome-opencode, and OpenCode ecosystem docs when configured. It records per-source raw/normalized counts and parser warnings. It fetches when cache is empty or when you explicitly refresh. Refreshing sources does not install anything.",
+      "Deduped combo items preserve all contributing sources, choose the richest primary record for display, and show alternate kinds when sources disagree.",
       "",
       "Debug And Backups",
       `Debug log: ${debugLogPath(defaultConfigDir())}`,

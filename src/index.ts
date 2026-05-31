@@ -2,11 +2,16 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Config, Plugin } from "@opencode-ai/plugin"
 import { tool } from "@opencode-ai/plugin/tool"
-import { debugLog, loadSidecarSafe, personalityDescription, splitModelRef } from "./config.js"
+import { debugLog, loadSidecarSafe, personalityDescription, RegistryItem as RegistryItemSchema, splitModelRef, type RegistryItem, type ScopeChoice } from "./config.js"
+import { nativeInstall, previewNativeInstall, scopeLabel } from "./install.js"
+import { loadRegistry } from "./registry.js"
 
 const KAF_PLAN = "kāf-plan"
 const KAF_ACTION = "kāf-action"
 const ACTION_TOOL = "souk_request_action"
+const REGISTRY_SEARCH_TOOL = "souk_registry_search"
+const NATIVE_PREVIEW_TOOL = "souk_native_preview"
+const NATIVE_INSTALL_TOOL = "souk_native_install"
 
 const plugin: Plugin = async ({ client }) => {
   return {
@@ -80,8 +85,122 @@ const plugin: Plugin = async ({ client }) => {
           }
         },
       }),
+      [REGISTRY_SEARCH_TOOL]: tool({
+        description: "Kāf-only read-only tool. Search Souk's deduped registry cache/source results and return combo item metadata with all source provenance.",
+        args: {
+          query: tool.schema.string().describe("Search text. Matches name, description, kind, tags, source, aliases, repo URL, and install specs."),
+          limit: tool.schema.number().int().min(1).max(50).default(10).describe("Maximum result count."),
+          refresh: tool.schema.boolean().default(false).describe("Fetch sources before searching instead of using cache."),
+        },
+        async execute(args, context) {
+          if (!isKaf(context.agent)) return deniedTool(REGISTRY_SEARCH_TOOL)
+          const loaded = loadSidecarSafe()
+          const cache = await loadRegistry(loaded.config, { force: args.refresh })
+          const terms = args.query.toLowerCase().split(/\s+/).filter(Boolean)
+          const results = cache.items.filter((item) => terms.every((term) => registryHaystack(item).includes(term))).slice(0, args.limit)
+          return {
+            title: `Souk registry search: ${results.length} result(s)`,
+            output: JSON.stringify({ fetchedAt: cache.fetchedAt, sourceStatus: cache.sourceStatus, results }, null, 2),
+          }
+        },
+      }),
+      [NATIVE_PREVIEW_TOOL]: tool({
+        description: "Kāf-only read-only tool. Preview Souk deterministic native install actions for selected registry item JSON and scope.",
+        args: nativeToolArgs(),
+        async execute(args, context) {
+          if (!isKaf(context.agent)) return deniedTool(NATIVE_PREVIEW_TOOL)
+          const loaded = loadSidecarSafe()
+          const scope = parseToolScope(args.scope_kind, args.project_path, context)
+          const items = parseToolItems(args.items_json)
+          const preview = await previewNativeInstall(items, scope, loaded.config.install)
+          return {
+            title: `Souk native preview: ${preview.supported ? "supported" : "unsupported"}`,
+            output: [`Scope: ${scopeLabel(scope)}`, "", preview.summary, "", "Warnings:", ...preview.warnings.map((warning) => `- ${warning}`)].join("\n"),
+            metadata: { supported: preview.supported, warnings: preview.warnings },
+          }
+        },
+      }),
+      [NATIVE_INSTALL_TOOL]: tool({
+        description: "Kāf action-mode-only tool. Execute Souk deterministic native install actions for approved registry item JSON and scope. Prefer this over manual config edits for supported items.",
+        args: nativeToolArgs(),
+        async execute(args, context) {
+          if (context.agent !== KAF_ACTION) {
+            return {
+              title: "Souk native install denied",
+              output: "souk_native_install is only available to Kāf action mode after the user approves souk_request_action. In plan mode, use souk_native_preview instead.",
+            }
+          }
+          const loaded = loadSidecarSafe()
+          const scope = parseToolScope(args.scope_kind, args.project_path, context)
+          const items = parseToolItems(args.items_json)
+          const preview = await previewNativeInstall(items, scope, loaded.config.install)
+          await context.ask({
+            permission: NATIVE_INSTALL_TOOL,
+            patterns: [`Native install ${items.length} item(s) to ${scopeLabel(scope)}`],
+            always: [],
+            metadata: { title: "Approve Souk native install?", scope: scopeLabel(scope), summary: preview.summary, warnings: preview.warnings },
+          })
+          const result = await nativeInstall({}, items, scope, {
+            confirm: async (title, message) => {
+              await context.ask({ permission: NATIVE_INSTALL_TOOL, patterns: [title], always: [], metadata: { title, summary: message } })
+              return true
+            },
+          }, loaded.config.install)
+          return {
+            title: "Souk native install result",
+            output: ["Installed:", ...result.installed.map((line) => `- ${line}`), "", "Failed:", ...result.failed.map((line) => `- ${line}`)].join("\n"),
+            metadata: result,
+          }
+        },
+      }),
     },
   }
+}
+
+function nativeToolArgs() {
+  return {
+    items_json: tool.schema.string().describe("JSON array of Souk RegistryItem objects, usually copied from souk_registry_search or the Forge prompt selected items."),
+    scope_kind: tool.schema.enum(["global", "project"]).describe("Install scope."),
+    project_path: tool.schema.string().optional().describe("Project root for project scope. Defaults to current worktree when omitted."),
+  }
+}
+
+function isKaf(agent: string) {
+  return agent === KAF_PLAN || agent === KAF_ACTION
+}
+
+function deniedTool(name: string) {
+  return { title: "Souk tool denied", output: `${name} is exclusive to Kāf Forge agents and cannot be used by this agent.` }
+}
+
+function parseToolItems(json: string): RegistryItem[] {
+  const parsed = JSON.parse(json) as unknown
+  const list = Array.isArray(parsed) ? parsed : [parsed]
+  return list.map((item) => RegistryItemSchema.parse(item))
+}
+
+function parseToolScope(kind: "global" | "project", projectPath: string | undefined, context: { worktree: string }): ScopeChoice {
+  if (kind === "global") return { kind: "global" }
+  return { kind: "project", path: projectPath?.trim() || context.worktree }
+}
+
+function registryHaystack(item: RegistryItem) {
+  return [
+    item.name,
+    item.description,
+    item.kind,
+    item.confidence,
+    item.source,
+    item.sourceType,
+    item.repoUrl,
+    item.homepageUrl,
+    item.install?.spec,
+    ...(item.install?.specs ?? []),
+    ...item.tags,
+    ...item.aliases,
+    ...item.alternateKinds,
+    ...item.sources.flatMap((source) => [source.source, source.sourceType, source.name, source.description, source.repoUrl, source.kind, source.confidence]),
+  ].filter(Boolean).join(" ").toLowerCase()
 }
 
 function installSoukSkillPath(config: Config) {
@@ -127,6 +246,9 @@ function installKafAgents(config: Config) {
       webfetch: "allow",
       websearch: "allow",
       [ACTION_TOOL]: "allow",
+      [REGISTRY_SEARCH_TOOL]: "allow",
+      [NATIVE_PREVIEW_TOOL]: "allow",
+      [NATIVE_INSTALL_TOOL]: "deny",
     } as any,
   }
   cfg.agent[KAF_ACTION] = {
@@ -149,6 +271,9 @@ function installKafAgents(config: Config) {
       webfetch: "allow",
       websearch: "allow",
       [ACTION_TOOL]: "allow",
+      [REGISTRY_SEARCH_TOOL]: "allow",
+      [NATIVE_PREVIEW_TOOL]: "allow",
+      [NATIVE_INSTALL_TOOL]: "ask",
     } as any,
   }
 }
@@ -158,6 +283,9 @@ function installToolPermissions(config: Config) {
   if (cfg.permission === undefined) cfg.permission = { [ACTION_TOOL]: "deny" } as any
   if (cfg.permission && typeof cfg.permission === "object" && !Array.isArray(cfg.permission)) {
     ;(cfg.permission as Record<string, unknown>)[ACTION_TOOL] = "deny"
+    ;(cfg.permission as Record<string, unknown>)[REGISTRY_SEARCH_TOOL] = "deny"
+    ;(cfg.permission as Record<string, unknown>)[NATIVE_PREVIEW_TOOL] = "deny"
+    ;(cfg.permission as Record<string, unknown>)[NATIVE_INSTALL_TOOL] = "deny"
   }
 }
 
