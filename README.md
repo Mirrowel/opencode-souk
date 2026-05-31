@@ -19,7 +19,7 @@ Native installers currently support:
 - Themes from theme JSON snippets or conventional GitHub repo paths, with optional activation.
 - Skills from `SKILL.md` snippets or conventional GitHub repo paths, including companion files under the skill folder.
 
-Native installs refuse to overwrite existing files or conflicting config entries.
+Native installs create a pre-install backup snapshot before supported install actions, then refuse to overwrite existing files or conflicting config entries.
 
 ## Commands
 
@@ -88,4 +88,4 @@ The live registry check verifies source counts, parsing, classification, dedupe 
 
 The souk can make mistakes. Low-confidence installs are marked, Forge mode is experimental, and Kāf is instructed to perform security analysis before proposing changes.
 
-Souk keeps sidecar config backups in `~/.config/opencode/souk.backup.json` and writes debug logs to `~/.config/opencode/souk.debug.log` when debug mode is enabled.
+Souk keeps sidecar config backups in `~/.config/opencode/souk.backup.json`, creates native install snapshots under `~/.config/opencode/souk-install-backups/`, and writes debug logs to `~/.config/opencode/souk.debug.log` when debug mode is enabled.

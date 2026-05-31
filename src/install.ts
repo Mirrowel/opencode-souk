@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { dirname, join, basename, extname } from "node:path"
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { dirname, join, basename, extname, relative } from "node:path"
 import { homedir } from "node:os"
 import type { TuiPluginApi } from "@opencode-ai/plugin/tui"
 import { parse, stringify } from "comment-json"
@@ -48,9 +48,15 @@ export async function nativeInstall(api: Partial<TuiPluginApi>, items: RegistryI
   debugLog("Native install start", `${items.length} item(s) -> ${scopeLabel(scope)}`)
   const installed: string[] = []
   const failed: string[] = []
-  for (const item of items) {
+  const planned = await Promise.all(items.map(async (item) => ({ item, plan: await planInstall(item, scope, settings).catch((error) => ({ item, supported: false, actions: [], warnings: [error instanceof Error ? error.message : String(error)] } satisfies PlannedInstall)) })))
+  const supported = planned.filter(({ plan }) => plan.supported && plan.execute)
+  let backupPath: string | undefined
+  if (supported.length) {
+    backupPath = createInstallBackup(scope, supported.map(({ item }) => item))
+    installed.push(`Pre-install backup created at ${backupPath}`)
+  }
+  for (const { item, plan } of planned) {
     try {
-      const plan = await planInstall(item, scope, settings)
       if (!plan.supported || !plan.execute) {
         failed.push(`${item.name}: ${plan.warnings[0] ?? "no deterministic native installer"}`)
         continue
@@ -62,6 +68,59 @@ export async function nativeInstall(api: Partial<TuiPluginApi>, items: RegistryI
   }
   debugLog("Native install result", `installed=${installed.length}; failed=${failed.length}`)
   return { installed, failed }
+}
+
+function createInstallBackup(scope: ScopeChoice, items: RegistryItem[]) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-")
+  const root = join(globalConfigDir(), "souk-install-backups", `${stamp}-${scope.kind}`)
+  mkdirSync(root, { recursive: true })
+  const candidates = scope.kind === "global" ? globalBackupCandidates() : projectBackupCandidates(scope.path)
+  const copied: string[] = []
+  for (const candidate of candidates) {
+    if (!existsSync(candidate.path)) continue
+    const target = join(root, candidate.label)
+    mkdirSync(dirname(target), { recursive: true })
+    cpSync(candidate.path, target, { recursive: true, force: false, errorOnExist: true })
+    copied.push(candidate.label)
+  }
+  writeTextAtomic(join(root, "manifest.json"), `${JSON.stringify({
+    createdAt: new Date().toISOString(),
+    scope,
+    items: items.map((item) => ({ id: item.id, name: item.name, kind: item.kind, source: item.source, repoUrl: item.repoUrl })),
+    copied,
+  }, null, 2)}\n`)
+  debugLog("Install backup created", `${root}; copied=${copied.length}`)
+  return root
+}
+
+function globalBackupCandidates() {
+  const dir = globalConfigDir()
+  return [
+    "opencode.jsonc",
+    "opencode.json",
+    "config.json",
+    "tui.jsonc",
+    "tui.json",
+    "agents",
+    "agent",
+    "commands",
+    "command",
+    "skills",
+    "skill",
+    "themes",
+    "plugins",
+    "plugin",
+  ].map((name) => ({ path: join(dir, name), label: name }))
+}
+
+function projectBackupCandidates(project: string) {
+  return [
+    "opencode.jsonc",
+    "opencode.json",
+    "tui.jsonc",
+    "tui.json",
+    ".opencode",
+  ].map((name) => ({ path: join(project, name), label: relative(project, join(project, name)) }))
 }
 
 async function planInstall(item: RegistryItem, scope: ScopeChoice, settings?: InstallSettings): Promise<PlannedInstall> {

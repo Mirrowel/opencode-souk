@@ -905,7 +905,7 @@ function installActionHelp(action: "safe" | "forge" | "preview" | "scope", confi
     "Plugins install through OpenCode's plugin API. MCPs patch OpenCode config and may optionally connect/auth at runtime. Agents, commands, themes, and skills write conventional OpenCode files/config when metadata is sufficient.",
     "",
     "Safety behavior",
-    "Souk previews planned writes, preserves JSONC comments, uses atomic writes, and refuses conflicting overwrites. If an install path cannot be proven, Souk does not guess.",
+    "Souk previews planned writes, creates a pre-install backup snapshot before supported native installs, preserves JSONC comments, uses atomic writes, and refuses conflicting overwrites. If an install path cannot be proven, Souk does not guess.",
   ].join("\n")
   if (action === "forge") return [
     "Forge With Kāf",
@@ -917,7 +917,7 @@ function installActionHelp(action: "safe" | "forge" | "preview" | "scope", confi
     "Kāf starts in a read-only planning agent with MCP research allowed. It must analyze security and ask yes/no before switching to the write-capable action agent.",
     "",
     "Security review",
-    "Kāf must review source provenance, package risk, config writes, permissions, shell commands, OAuth/token handling, and any installation instructions. The souk can make mistakes.",
+    "Kāf must review source provenance, package risk, config writes, permissions, shell commands, OAuth/token handling, backups, and any installation instructions. Kāf should use manual install plans when native tools are uncertain or insufficient. The souk can make mistakes.",
   ].join("\n")
   if (action === "preview") return [
     "Preview",
@@ -1600,7 +1600,7 @@ async function showSoukInfo(api: TuiPluginApi) {
       "Souk installs plugins, MCPs, agents, commands, themes, and skills deterministically when metadata is sufficient. Plugins use OpenCode's plugin API. MCPs patch OpenCode config and may connect/auth at runtime. Agents, commands, themes, and skills write conventional OpenCode files/config.",
       "",
       "Native Install Safety",
-      "Souk previews planned writes, preserves JSONC comments, uses atomic writes, and refuses conflicting overwrites. Claude mcpServers conversion requires explicit approval with a diff preview. Souk does not guess when it cannot prove an install path.",
+      "Souk previews planned writes, creates pre-install backup snapshots, preserves JSONC comments, uses atomic writes, and refuses conflicting overwrites. Claude mcpServers conversion requires explicit approval with a diff preview. Souk does not guess when it cannot prove an install path.",
       "",
       "Install Scope",
       "Both native installs and Kāf Forge ask for scope before persistent writes. Global scope writes to the global OpenCode config directory. Project scope writes under the selected project's .opencode directory/config.",
@@ -1609,7 +1609,7 @@ async function showSoukInfo(api: TuiPluginApi) {
       "Forge is experimental and optional. Kāf can assist with any selected item, including verified items. Kāf starts in a read-only planning agent, must analyze security, and must ask yes/no before switching to write-capable action mode.",
       "",
       "Kāf Security Review",
-      "Kāf must inspect source provenance, package risk, config writes, permissions, shell commands, OAuth/token handling, and installation instructions. Warnings drop personality and use direct language.",
+      "Kāf must inspect source provenance, package risk, config writes, permissions, shell commands, OAuth/token handling, backups, and installation instructions. Kāf should plan manual installs when native tools may fail or lose required setup semantics. Warnings drop personality and use direct language.",
       "",
       "Confidence Labels",
       "Verified means Souk has a charted path and may offer deterministic install. Partial means some mapping exists but review is still needed. Unmapped or unvetted items need extra caution. Anything below 100% confidence must say: The souk can make mistakes.",
@@ -1622,7 +1622,7 @@ async function showSoukInfo(api: TuiPluginApi) {
       "Debug And Backups",
       `Debug log: ${debugLogPath(defaultConfigDir())}`,
       `Backup journal: ${backupJournalPath(defaultConfigDir())}`,
-      "Souk can write best-effort debug logs, create full config snapshots, and keep patch restore points for meaningful sidecar config changes. UI/debug-only saves avoid backup spam.",
+      "Souk can write best-effort debug logs, create full config snapshots, and keep patch restore points for meaningful sidecar config changes. Native installs also create pre-install snapshots under souk-install-backups. UI/debug-only saves avoid backup spam.",
       "",
       "Restart Honesty",
       "Some UI settings are hot. Kāf agent config, installed files, plugins, skills, agents, commands, and many OpenCode config changes may require a full OpenCode restart before every surface reflects them.",

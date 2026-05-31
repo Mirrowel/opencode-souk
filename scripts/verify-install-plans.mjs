@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 
@@ -23,6 +23,10 @@ let preview = await previewNativeInstall([plugin], scope, settings)
 assert.equal(preview.supported, true, "plugin preview supported")
 let result = await nativeInstall({}, [plugin], scope, {}, settings)
 assert.equal(result.failed.length, 0, "plugin install should not fail")
+const backupLine = result.installed.find((line) => line.startsWith("Pre-install backup created at "))
+assert.ok(backupLine, "native installs should create a pre-install backup")
+const backupPath = backupLine.replace("Pre-install backup created at ", "")
+assert.equal(existsSync(join(backupPath, "manifest.json")), true, "pre-install backup manifest should exist")
 assert.match(readFileSync(join(temp, "opencode.jsonc"), "utf8"), /opencode-test-plugin/, "plugin spec should be written")
 
 const mcp = item({
