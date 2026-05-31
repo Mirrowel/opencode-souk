@@ -1,53 +1,98 @@
 {
-  // Enables best-effort debug logging to ~/.config/opencode/souk.debug.log.
-  // Debug logging is hot-read and never fatal.
+  // Best-effort debug logging for source refreshes, native installs, backups,
+  // diagnostics, and Forge session creation.
+  // Path: <opencode-config-dir>/souk.debug.log
+  // Hot-read, never fatal, and safe to leave off for normal use.
   "debug": false,
 
-  // Souk TUI display preferences. These can be changed from Debug & advanced.
+  // Souk TUI display preferences.
+  // width: medium | large | xlarge
+  // height: compact | normal | tall | max
+  // height_percent: exact persisted height, clamped to 25-100.
+  // These can also be changed from Debug & advanced.
   "ui": {
     "width": "large",
     "height": "tall",
     "height_percent": 68,
 
-    // Item browser table width. This is separate so the browser can be wider
-    // than normal Souk menus and info windows.
+    // The marketplace browser has its own width because item rows need more
+    // room for kind, confidence, source, name, and description columns.
+    // Browser height follows the global ui height setting.
     "browser": {
       "width": "xlarge"
     }
   },
 
-  // Cache policy. Souk fetches only when cache is empty or when you refresh manually.
+  // Marketplace cache policy.
+  // Souk fetches when the cache is empty or when you refresh manually.
+  // stale_after_hours is used by diagnostics; 168 hours is 7 days.
   "cache": {
     "fetch_on_empty": true,
     "refresh_manually": true,
     "stale_after_hours": 168
   },
 
-  // Native install defaults.
+  // Native install preferences.
+  // Scope is still treated as a safety boundary: Souk asks before persistent
+  // writes, even when a preferred default is configured.
   "install": {
+    // ask | global | project
     "default_scope": "ask",
+
+    // Currently only refuse is supported. Souk should not overwrite existing
+    // files or config entries without a future explicit diff/approval flow.
     "conflict_policy": "refuse",
+
+    // ask | never
+    // Claude mcpServers conversion is never silent. ask prompts before conversion;
+    // never refuses deterministic native conversion for Claude-shaped MCP config.
     "allow_claude_mcp_conversion": "ask",
+
+    // After persistent MCP config writes, Souk can attempt best-effort runtime
+    // add/connect/auth through OpenCode's MCP API.
     "runtime_mcp_connect": true
   },
 
-  // Experimental Kāf Forge mode. Forge is hidden from install choices unless enabled;
-  // advanced settings remain available so you can configure it before enabling.
+  // Experimental Forge mode.
+  // Forge is the workshop where selected goods and install intent are shaped
+  // into an approved plan. Kāf is the appraiser-guide agent that starts in
+  // read-only planning mode, performs security analysis, and asks before action.
   "forge": {
+    // When false, Forge is hidden from install choices. Kāf settings remain
+    // available so you can configure the agent before enabling it.
     "enabled": false,
+
+    // Send all selected items to one dedicated Kāf session.
     "bulk": true,
+
+    // Reserved safety setting for high-risk approval flows.
     "require_typed_high_risk": true,
+
     "agent": {
+      // One model field only; Souk intentionally does not use model shortcuts.
       "model": "opencode/big-pickle",
+
       // Optional provider-specific variant. Leave unset for provider default.
       // "variant": "high",
+
       "temperature": 0.2,
       "top_p": 0.95,
+
+      // Provider-specific request options, passed through when supported.
       "options": {},
+
+      // Personality preset affects flavor, not safety. Risk warnings must stay
+      // direct and practical.
+      // Valid values: curio-shelf, expedition-cataloguer, the-fence, wayfinder,
+      // quartermaster, appraiser, the-souk, wary-antiquarian,
+      // friendly-stallkeeper, contract-scribe, pragmatic-artisan, sober-host.
       "personality": "curio-shelf"
     }
   },
 
+  // Community source configuration.
+  // Souk records per-source raw/normalized counts and parser warnings in
+  // souk-cache.json, then deduplicates matching records into combo items.
   "sources": {
     "opencode_cafe": {
       "enabled": true,
@@ -63,6 +108,7 @@
     }
   },
 
-  // Item IDs hidden from normal marketplace browsing.
+  // Item IDs hidden from normal marketplace browsing. Values should be true.
+  // This does not uninstall anything and does not affect Installed plugins.
   "hidden": {}
 }

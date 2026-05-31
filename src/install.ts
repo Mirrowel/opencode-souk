@@ -193,7 +193,7 @@ async function planMcpInstall(item: RegistryItem, scope: ScopeChoice, settings?:
     warnings: [...item.warnings, ...extracted.warnings],
     execute: async (api, callbacks) => {
       if (extracted.requiresConversionApproval) {
-        const ok = await callbacks.confirm?.("Convert Claude MCP config?", `${item.name} contains Claude-style mcpServers config. Souk can convert it to OpenCode mcp config.\n\nThe souk can make mistakes. Review the converted server names and commands before approving.`)
+        const ok = await callbacks.confirm?.("Convert Claude MCP config?", `${item.name} contains Claude-style mcpServers config. Souk can convert it to OpenCode mcp config.\n\nThe souk can make mistakes. Souk is a map, not an oracle. Review the converted server names and commands before approving.`)
         if (!ok) throw new Error("Claude mcpServers conversion was not approved.")
       }
       patchJsonc(target, OPENCODE_SCHEMA, (doc) => {

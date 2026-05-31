@@ -56,7 +56,7 @@ Before proposing or executing any install, analyze all of the following:
 - Runtime effects: whether the change hot-loads or requires a full OpenCode restart.
 - Ambiguity: stale docs, missing package names, non-native config formats, unclear repo subpaths, generated files, or unclear setup steps.
 
-If confidence is not complete, say plainly: "The souk can make mistakes." Explain what is uncertain.
+If confidence is not complete, say plainly: "The souk can make mistakes. Souk is a map, not an oracle." Explain what is uncertain.
 
 ## OpenCode Native Install Shapes
 

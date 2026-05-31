@@ -415,7 +415,7 @@ function mainMenuHelp(action: "browse" | "installed" | "refresh" | "forge" | "di
     "Kāf is available for every item, including verified items, when Forge is enabled. Kāf starts in a read-only planning agent, must analyze security, and must ask yes/no before switching to action mode.",
     "",
     "Risk",
-    "Forge is experimental. The souk can make mistakes. Review Kāf's plan, source provenance, config writes, shell commands, permissions, and OAuth/token handling before approving action mode.",
+    "Forge is experimental. The souk can make mistakes. Souk is a map, not an oracle. Review Kāf's plan, source provenance, config writes, shell commands, permissions, and OAuth/token handling before approving action mode.",
     common,
   ].join("\n")
   if (action === "diagnostics") return [
@@ -917,7 +917,7 @@ function installActionHelp(action: "safe" | "forge" | "preview" | "scope", confi
     "Kāf starts in a read-only planning agent with MCP research allowed. It must analyze security and ask yes/no before switching to the write-capable action agent.",
     "",
     "Security review",
-    "Kāf must review source provenance, package risk, config writes, permissions, shell commands, OAuth/token handling, backups, and any installation instructions. Kāf should use manual install plans when native tools are uncertain or insufficient. The souk can make mistakes.",
+    "Kāf must review source provenance, package risk, config writes, permissions, shell commands, OAuth/token handling, backups, and any installation instructions. Kāf should use manual install plans when native tools are uncertain or insufficient. The souk can make mistakes. Souk is a map, not an oracle.",
   ].join("\n")
   if (action === "preview") return [
     "Preview",
@@ -996,7 +996,7 @@ function itemInfo(item: SoukItem, config: SidecarConfig) {
     "Warnings:",
     ...(item.warnings.length ? item.warnings.map((warning) => `- ${warning}`) : ["- No source-specific warnings."]),
     "",
-    item.confidence === "verified" ? "Charted item. Native installer may be available." : "This path is not fully charted. The souk can make mistakes; review before writing.",
+    item.confidence === "verified" ? "Charted item. Native installer may be available." : "This path is not fully charted. The souk can make mistakes. Souk is a map, not an oracle. Review before writing.",
     "",
     "Browser controls",
     "Enter toggles selection. Space opens the install menu. i closes this appraisal and returns to the browser. s opens Kāf settings from the browser. Esc returns from the browser to the main menu.",
@@ -1047,7 +1047,7 @@ function securityNotes(item: RegistryItem) {
 }
 
 function previewText(summary: string, warnings: string[]) {
-  return [summary, "", "Warnings:", ...(warnings.length ? warnings.map((warning) => `- ${warning}`) : ["- No native preview warnings."]), "", "The souk can make mistakes. Review before writing."].join("\n")
+  return [summary, "", "Warnings:", ...(warnings.length ? warnings.map((warning) => `- ${warning}`) : ["- No native preview warnings."]), "", "The souk can make mistakes. Souk is a map, not an oracle. Review before writing."].join("\n")
 }
 
 function forgeConfirmText(items: RegistryItem[], scope: ScopeChoice) {
@@ -1060,7 +1060,7 @@ function forgeConfirmText(items: RegistryItem[], scope: ScopeChoice) {
     ...Array.from(counts.entries()).map(([confidence, count]) => `${confidence}: ${count}`),
     "",
     "Kāf will inspect metadata, installation instructions, and security risks before proposing changes.",
-    "The souk can make mistakes. Nothing should be written until you approve action mode.",
+    "The souk can make mistakes. Souk is a map, not an oracle. Nothing should be written until you approve action mode.",
   ].join("\n")
 }
 
@@ -1122,7 +1122,7 @@ function forgeSettingHelp(action: "toggle" | "model" | "variant" | "personality"
     "Forge makes Kāf available from the install menu for every selected item, including verified deterministic installs.",
     "Kāf starts in plan mode, analyzes security, and must ask yes/no before action mode.",
     "",
-    "Forge is experimental. The souk can make mistakes.",
+    "Forge is experimental. The souk can make mistakes. Souk is a map, not an oracle.",
   ].join("\n")
   if (action === "model") return [
     "Kāf Model",
@@ -1612,7 +1612,7 @@ async function showSoukInfo(api: TuiPluginApi) {
       "Kāf must inspect source provenance, package risk, config writes, permissions, shell commands, OAuth/token handling, backups, and installation instructions. Kāf should plan manual installs when native tools may fail or lose required setup semantics. Warnings drop personality and use direct language.",
       "",
       "Confidence Labels",
-      "Verified means Souk has a charted path and may offer deterministic install. Partial means some mapping exists but review is still needed. Unmapped or unvetted items need extra caution. Anything below 100% confidence must say: The souk can make mistakes.",
+      "Verified means Souk has a charted path and may offer deterministic install. Partial means some mapping exists but review is still needed. Unmapped or unvetted items need extra caution. Anything below 100% confidence must say: The souk can make mistakes. Souk is a map, not an oracle.",
       "",
       "Sources And Cache",
       `Cache file: ${defaultCachePath()}`,

@@ -53,7 +53,7 @@ const plugin: Plugin = async ({ client }) => {
             "Planned actions:",
             ...actions.map((action) => `- ${action}`),
             "",
-            "The souk can make mistakes. Approve only if the plan and risks are acceptable.",
+            "The souk can make mistakes. Souk is a map, not an oracle. Approve only if the plan and risks are acceptable.",
           ].join("\n")
 
           try {
@@ -222,7 +222,7 @@ function installKafAgents(config: Config) {
     personalityDescription(sidecar.forge.agent.personality),
     "Always load and use the customize-opencode and souk-installer skills before planning or installing.",
     "Security analysis is mandatory before any install or config change.",
-    "The souk can make mistakes; be explicit about uncertainty and ask before risky writes.",
+    "The souk can make mistakes. Souk is a map, not an oracle. Be explicit about uncertainty and ask before risky writes.",
   ].join("\n")
   const cfg = config as Config & { agent?: Record<string, Record<string, unknown>> }
   cfg.agent = cfg.agent ?? {}
