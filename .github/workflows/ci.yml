@@ -30,6 +30,15 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Release kit invariants
+        run: node .github/scripts/kit-check.mjs --self
+
+      - name: Release kit regression tests
+        run: bash .github/scripts/kit-selftest.sh
+
+      - name: Release kit notes tests
+        run: bash .github/scripts/kit-notes-test.sh
+
       - name: Install dependencies
         run: npm ci
 
