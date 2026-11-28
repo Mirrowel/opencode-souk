@@ -60,13 +60,11 @@
     "build": "npm run clean && tsc --outDir dist --declaration",
     "commit:check": "npm run ci",
     "hooks:install": "node scripts/install-git-hooks.mjs",
-    "release:intent": "node scripts/set-release-intent.mjs",
-    "release:intent:check": "node scripts/check-release-intent.mjs",
     "typecheck": "tsc --noEmit",
     "verify:registry:live": "npm run build && node scripts/verify-registry-live.mjs",
     "verify:install-plans": "npm run build && node scripts/verify-install-plans.mjs",
     "pack:dry-run": "npm pack --dry-run",
-    "ci": "npm run release:intent:check && npm run typecheck && npm run build && npm pack --dry-run",
+    "ci": "npm run typecheck && npm run build && npm pack --dry-run",
     "prepublishOnly": "npm run typecheck && npm run build"
   },
   "dependencies": {
